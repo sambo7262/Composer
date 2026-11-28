@@ -360,6 +360,77 @@ async def _create_plex_suggestions_playlist() -> Optional[str]:
     return None
 
 
+def _find_existing_suggestions_playlist_sync(plex, registered_rk: str):
+    """261128-ee3 — return the Plex playlist Composer should keep using, or
+    None if there truly is none (only then may a new one be created).
+
+    1. The registered ratingKey, if Plex still has it. Only a genuine
+       ``NotFound`` falls through — any other error (network, auth)
+       propagates so the caller does NOT create a playlist on uncertainty.
+    2. Otherwise any playlist titled exactly ``SUGGESTIONS_PLAYLIST_NAME``
+       (adopt it — e.g. one an earlier buggy self-heal created).
+    Sync: PlexAPI calls; run via ``asyncio.to_thread``.
+    """
+    from plexapi.exceptions import NotFound
+
+    if registered_rk:
+        try:
+            return plex.fetchItem(int(registered_rk))
+        except NotFound:
+            pass
+    for pl in plex.playlists():
+        if getattr(pl, "title", None) == SUGGESTIONS_PLAYLIST_NAME:
+            return pl
+    return None
+
+
+def _delete_duplicate_suggestions_playlists_sync(
+    plex_url: str, plex_token: str, registered_rk: str,
+) -> list[str]:
+    """261128-ee3 — delete extra Plex playlists titled exactly
+    ``SUGGESTIONS_PLAYLIST_NAME`` that are NOT the registered one.
+
+    Safety: does nothing unless the registered playlist is confirmed to
+    exist in Plex, so the live Suggestions playlist can never be the one
+    removed. Only the exact Composer-namespaced title is touched.
+    Returns the deleted ratingKeys.
+    """
+    from plexapi.server import PlexServer
+
+    if not plex_url or not plex_token or not registered_rk:
+        return []
+    plex = PlexServer(plex_url, plex_token, timeout=30)
+    plex.fetchItem(int(registered_rk))  # raises if missing → no deletes
+    deleted: list[str] = []
+    for pl in plex.playlists():
+        if (
+            getattr(pl, "title", None) == SUGGESTIONS_PLAYLIST_NAME
+            and str(pl.ratingKey) != str(registered_rk)
+        ):
+            pl.delete()
+            deleted.append(str(pl.ratingKey))
+    return deleted
+
+
+async def delete_duplicate_suggestions_playlists() -> list[str]:
+    """Async wrapper for the weekly tick. Best-effort; returns deleted keys."""
+    mp = await asyncio.to_thread(_find_suggestions_managed_playlist_sync)
+    if mp is None or not mp.plex_rating_key:
+        return []
+    plex_url, plex_token = await asyncio.to_thread(_read_plex_creds_sync)
+    deleted = await asyncio.to_thread(
+        _delete_duplicate_suggestions_playlists_sync,
+        plex_url, plex_token, mp.plex_rating_key,
+    )
+    if deleted:
+        logger.warning(
+            "Deleted %d duplicate %r Plex playlists: %s (kept rk=%s).",
+            len(deleted), SUGGESTIONS_PLAYLIST_NAME, deleted,
+            mp.plex_rating_key,
+        )
+    return deleted
+
+
 async def _materialize_suggestions_plex_playlist(
     plex_url: str, plex_token: str, seed_rating_keys: List[str],
 ) -> Optional[str]:
@@ -391,10 +462,33 @@ async def _materialize_suggestions_plex_playlist(
 
     from plexapi.server import PlexServer
 
+    mp = await asyncio.to_thread(_find_suggestions_managed_playlist_sync)
+    registered_rk = mp.plex_rating_key if mp is not None else ""
+
     def _create_sync() -> Tuple[str, int]:
         plex = PlexServer(plex_url, plex_token, timeout=30)
         key_str = ",".join(str(k) for k in seed_rating_keys)
         tracks = plex.fetchItems(f"/library/metadata/{key_str}")
+        # 261128-ee3 — NEVER create a duplicate. Callers reach this on any
+        # "not found"/"404" error, which used to include a single stale
+        # TRACK key while the playlist itself was fine → a new
+        # "Composer · Suggestions" on every such refill (NAS had 4).
+        existing = _find_existing_suggestions_playlist_sync(
+            plex, registered_rk,
+        )
+        if existing is not None:
+            present = {str(i.ratingKey) for i in existing.items()}
+            to_add = [t for t in tracks if str(t.ratingKey) not in present]
+            if to_add:
+                existing.addItems(to_add)
+            logger.warning(
+                "Suggestions materialize: reusing existing Plex playlist "
+                "rk=%s instead of creating a duplicate (+%d tracks).",
+                existing.ratingKey, len(to_add),
+            )
+            return str(existing.ratingKey), len(present) + len(to_add)
+        if not tracks:
+            raise ValueError("no seed tracks resolved in Plex")
         new_pl = plex.createPlaylist(
             title=SUGGESTIONS_PLAYLIST_NAME, items=tracks,
         )

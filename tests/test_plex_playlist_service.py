@@ -1269,3 +1269,45 @@ async def test_prune_succeeds_when_track_vanished_from_library(
     assert sorted(result.removed) == ["103", "104", "105"]
     assert result.still_present_after_remove == []
     assert [t.ratingKey for t in pl.items()] == ["101"]
+
+
+@pytest.mark.asyncio
+async def test_update_playlist_items_skips_track_missing_from_plex(
+    db_with_phase6, monkeypatch,
+):
+    """261128-ee3 — a stale track key must not fail the whole push (that
+    404 was misread as 'playlist deleted' → duplicate playlists)."""
+    from plexapi.exceptions import NotFound
+
+    pl = FakePlaylist(rating_key="500", title="Composer · Suggestions",
+                      items=[FakeTrack("1")])
+
+    class _Server(FakePlexServer):
+        _playlists = {"500": pl}
+        _tracks = {"2": FakeTrack("2")}
+
+        def fetchItem(self, key):
+            key = str(key)
+            if key in self._playlists:
+                return self._playlists[key]
+            if key in self._tracks:
+                return self._tracks[key]
+            raise NotFound(f"{key} not found")
+
+    monkeypatch.setattr(
+        "app.services.plex_playlist_service.PlexServer", _Server,
+    )
+    from app.models.vibe import ManagedPlaylist
+    db_with_phase6.add(ManagedPlaylist(
+        kind="suggestions", plex_rating_key="500",
+        composer_name="Composer · Suggestions",
+    ))
+    db_with_phase6.commit()
+
+    from app.services.plex_playlist_service import update_playlist_items
+
+    result = await update_playlist_items(
+        "http://plex", "tok", "500", ["1", "2", "3"],
+    )
+    assert sorted(t.ratingKey for t in pl.items()) == ["1", "2"]
+    assert result.silently_dropped == ["3"]

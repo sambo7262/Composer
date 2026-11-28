@@ -268,8 +268,23 @@ async def update_playlist_items(
         plex = PlexServer(plex_url, plex_token, timeout=30)
         playlist = plex.fetchItem(_playlist_key_int)
         # Fetch each track item individually to avoid path-format coupling.
-        items = [plex.fetchItem(int(k)) for k in keys_to_add]
-        playlist.addItems(items)
+        # 261128-ee3: skip tracks Plex no longer has (stale ratingKey after
+        # a Lidarr upgrade / re-import) — one 404 used to fail the whole
+        # push, and callers misread it as "playlist deleted" and created a
+        # duplicate Suggestions playlist.
+        from plexapi.exceptions import NotFound
+
+        items = []
+        for k in keys_to_add:
+            try:
+                items.append(plex.fetchItem(int(k)))
+            except NotFound:
+                logger.warning(
+                    "update_playlist_items: track ratingKey=%s not found "
+                    "in Plex; skipping.", k,
+                )
+        if items:
+            playlist.addItems(items)
 
     try:
         current_keys = await asyncio.to_thread(_get_current_keys)

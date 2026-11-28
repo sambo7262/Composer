@@ -2044,3 +2044,164 @@ class TestExpireAndRefresh:
         db_phase7.expire_all()
         remaining = db_phase7.exec(select(SuggestionsMirror)).all()
         assert len(remaining) == 1
+
+
+# ---------------------------------------------------------------------------
+# 261128-ee3 — never create duplicate "Composer · Suggestions" playlists;
+# weekly cleanup of existing duplicates.
+# ---------------------------------------------------------------------------
+
+
+class _DupFakeTrack:
+    def __init__(self, rk):
+        self.ratingKey = rk
+
+
+class _DupFakePlaylist:
+    def __init__(self, rk, title, items=()):
+        self.ratingKey = rk
+        self.title = title
+        self._items = list(items)
+        self.deleted = False
+
+    def items(self):
+        return list(self._items)
+
+    def addItems(self, items):
+        self._items.extend(items)
+
+    def delete(self):
+        self.deleted = True
+
+
+def _make_dup_server(playlists, *, fetch_error=None):
+    from plexapi.exceptions import NotFound
+
+    created: list = []
+
+    class _Server:
+        def __init__(self, url, token, timeout=None):
+            pass
+
+        def fetchItem(self, key):
+            if fetch_error is not None:
+                raise fetch_error
+            for pl in playlists:
+                if str(pl.ratingKey) == str(key):
+                    return pl
+            raise NotFound(f"{key} not found")
+
+        def fetchItems(self, path):
+            keys = path.rstrip("/").split("/")[-1].split(",")
+            return [_DupFakeTrack(k) for k in keys]
+
+        def playlists(self):
+            return list(playlists)
+
+        def createPlaylist(self, title, items):
+            pl = _DupFakePlaylist("new-rk", title, items)
+            created.append(pl)
+            playlists.append(pl)
+            return pl
+
+    return _Server, created
+
+
+class TestNoDuplicateSuggestionsPlaylist:
+    def _run(self, db_phase7, monkeypatch, playlists, registered_rk,
+             fetch_error=None):
+        import plexapi.server as _plexsvr
+        from app.services import suggestions_service
+
+        _seed_managed_suggestions(db_phase7, plex_rating_key=registered_rk)
+        server, created = _make_dup_server(
+            playlists, fetch_error=fetch_error,
+        )
+        monkeypatch.setattr(_plexsvr, "PlexServer", server)
+        rk = _run_async(
+            suggestions_service._materialize_suggestions_plex_playlist(
+                "http://plex", "tok", ["1", "2"],
+            )
+        )
+        return rk, created
+
+    def test_reuses_registered_playlist_when_it_still_exists(
+        self, db_phase7, monkeypatch,
+    ):
+        """A stale-TRACK 404 sent callers here while the playlist was fine."""
+        live = _DupFakePlaylist("500", "Composer · Suggestions",
+                                [_DupFakeTrack("1")])
+        rk, created = self._run(db_phase7, monkeypatch, [live], "500")
+        assert rk == "500"
+        assert created == []
+        assert sorted(i.ratingKey for i in live.items()) == ["1", "2"]
+
+    def test_adopts_same_title_playlist_when_registered_is_gone(
+        self, db_phase7, monkeypatch,
+    ):
+        orphan = _DupFakePlaylist("777", "Composer · Suggestions")
+        other = _DupFakePlaylist("888", "My Mix")
+        rk, created = self._run(
+            db_phase7, monkeypatch, [other, orphan], "500",
+        )
+        assert rk == "777"
+        assert created == []
+
+    def test_creates_only_when_none_exists(self, db_phase7, monkeypatch):
+        rk, created = self._run(
+            db_phase7, monkeypatch,
+            [_DupFakePlaylist("888", "My Mix")], "500",
+        )
+        assert rk == "new-rk"
+        assert len(created) == 1
+
+    def test_does_not_create_on_non_notfound_error(
+        self, db_phase7, monkeypatch,
+    ):
+        rk, created = self._run(
+            db_phase7, monkeypatch, [], "500",
+            fetch_error=ConnectionError("plex unreachable"),
+        )
+        assert rk is None
+        assert created == []
+
+
+class TestDeleteDuplicateSuggestionsPlaylists:
+    def test_deletes_only_unregistered_same_title_copies(self):
+        import plexapi.server as _plexsvr
+        from unittest.mock import patch
+        from app.services.suggestions_service import (
+            _delete_duplicate_suggestions_playlists_sync,
+        )
+
+        live = _DupFakePlaylist("500", "Composer · Suggestions")
+        dup1 = _DupFakePlaylist("601", "Composer · Suggestions")
+        dup2 = _DupFakePlaylist("602", "Composer · Suggestions")
+        vibe = _DupFakePlaylist("700", "Composer · Workout")
+        mine = _DupFakePlaylist("800", "Suggestions")
+        server, _ = _make_dup_server([live, dup1, dup2, vibe, mine])
+        with patch.object(_plexsvr, "PlexServer", server):
+            deleted = _delete_duplicate_suggestions_playlists_sync(
+                "http://plex", "tok", "500",
+            )
+        assert sorted(deleted) == ["601", "602"]
+        assert dup1.deleted and dup2.deleted
+        assert not (live.deleted or vibe.deleted or mine.deleted)
+
+    def test_deletes_nothing_if_registered_playlist_missing(self):
+        import pytest
+        import plexapi.server as _plexsvr
+        from unittest.mock import patch
+        from plexapi.exceptions import NotFound
+        from app.services.suggestions_service import (
+            _delete_duplicate_suggestions_playlists_sync,
+        )
+
+        dup = _DupFakePlaylist("601", "Composer · Suggestions")
+        server, _ = _make_dup_server([dup])
+        with patch.object(_plexsvr, "PlexServer", server):
+            with pytest.raises(NotFound):
+                _delete_duplicate_suggestions_playlists_sync(
+                    "http://plex", "tok", "500",
+                )
+        assert not dup.deleted

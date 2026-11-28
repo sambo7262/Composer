@@ -263,6 +263,22 @@ async def _weekly_maintenance_tick(attempt: int = 1) -> None:
             "discovery_call_weekly anyway."
         )
 
+    # Step 1b (261128-ee3): remove duplicate "Composer · Suggestions" Plex
+    # playlists left by the old over-eager self-heal. Only deletes extras
+    # once the registered playlist is confirmed present.
+    try:
+        from app.services.suggestions_service import (
+            delete_duplicate_suggestions_playlists,
+        )
+        await delete_duplicate_suggestions_playlists()
+    except Exception as exc:
+        if _is_lock_error(exc):
+            lock_errors.append(f"dedupe playlists: {exc}")
+        logger.exception(
+            "Weekly maintenance: duplicate-playlist cleanup failed; "
+            "continuing."
+        )
+
     await discovery_call_weekly()
     # discovery_call_weekly swallows its own errors into its status.
     try:
