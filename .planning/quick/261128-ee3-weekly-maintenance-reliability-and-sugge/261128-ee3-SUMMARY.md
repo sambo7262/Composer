@@ -50,3 +50,19 @@ silently stopped removing tracks, and stale same-artist suggestions.
   "removed=N" with N > 0 the first week, no lock errors (or a "retrying at" line).
 - Composer · Suggestions shows a broad artist mix; ≤2 tracks per artist.
 - /debug/discovery "Run tick now" still works.
+
+## Follow-up (same day): duplicate "Composer · Suggestions" playlists
+User clarified the prune complaint: repeated runs left ~4 Suggestions
+playlists in Plex. Root cause: `update_playlist_items._add_items` fetched each
+track via `fetchItem`; a stale track key 404'd, and refill / discovery /
+prune self-heal matched "not found"/"404" as "playlist deleted" and created a
+new playlist while the old one still existed.
+- `_add_items` skips NotFound tracks (they surface as `silently_dropped`).
+- `_materialize_suggestions_plex_playlist` is idempotent: reuses the
+  registered playlist if it exists, else adopts any exact-title copy; creates
+  only if none; non-NotFound errors never create.
+- Weekly step 1b `delete_duplicate_suggestions_playlists`: deletes exact-title
+  copies other than the registered one, only after confirming the registered
+  playlist exists.
+- 7 new tests. Full suite 978 passed / same 14 baseline failures.
+- NAS: after "Run tick now", log line "Deleted N duplicate 'Composer · Suggestions'".
