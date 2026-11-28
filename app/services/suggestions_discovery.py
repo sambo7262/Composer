@@ -120,6 +120,12 @@ DISCOVERY_PURPOSE = "discovery_weekly"
 # ``DISCOVERY_MAX_TOKENS_FLOOR`` above. Both ship together.
 DISCOVERY_CANDIDATE_LIMIT = 200
 
+# 261128-ee3 — how many eligible rows the SQL scans before the random,
+# artist-spread sample down to DISCOVERY_CANDIDATE_LIMIT; and the per-artist
+# cap inside that sample.
+DISCOVERY_SCAN_LIMIT = 5000
+DISCOVERY_MAX_PER_ARTIST = 2
+
 # GAP-01 — per-prompt token ceiling. Belt-and-suspenders with
 # DISCOVERY_CANDIDATE_LIMIT above: the LIMIT caps row count, the ceiling
 # caps prompt size in case a future change adds richer per-track metadata
@@ -392,16 +398,16 @@ def _read_discovery_eligible_sync(
                     CASE WHEN t.last_viewed_at IS NULL THEN 0 ELSE 1 END,
                     t.last_viewed_at ASC,
                     t.id ASC
-                LIMIT :limit
+                LIMIT :scan_limit
                 """
             ),
             {
                 "cutoff": cutoff,
                 "fourteen_days_ago": fourteen_days_ago,
-                "limit": limit,
+                "scan_limit": max(limit, DISCOVERY_SCAN_LIMIT),
             },
         ).all()
-        return [
+        candidates = [
             {
                 "track_id": int(r[0]),
                 "plex_rating_key": r[1],
@@ -411,6 +417,45 @@ def _read_discovery_eligible_sync(
             }
             for r in rows
         ]
+        return _artist_spread_sample(candidates, limit)
+
+
+def _artist_spread_sample(
+    candidates: list[dict],
+    limit: int,
+    max_per_artist: int = DISCOVERY_MAX_PER_ARTIST,
+    rng=None,
+) -> list[dict]:
+    """261128-ee3 — random, artist-spread subset of ``candidates``.
+
+    The old ``ORDER BY ... t.id LIMIT 200`` handed the LLM the SAME 200
+    never-played tracks (lowest ids = same artists) every week. Now: shuffle,
+    take at most ``max_per_artist`` per artist, relax the cap only if the
+    pool can't fill ``limit`` otherwise. The result is returned in the
+    input (SQL) order — NULL/oldest first — so downstream prompt trimming
+    still drops the most-recently-played tail.
+    """
+    import random as _random
+
+    if len(candidates) <= limit:
+        return candidates  # everything fits; the relaxed pass would take all
+    rng = rng or _random
+    shuffled = list(enumerate(candidates))
+    rng.shuffle(shuffled)
+    chosen_idx: set[int] = set()
+    counts: dict[str, int] = {}
+    for capped in (True, False):
+        for idx, c in shuffled:
+            if len(chosen_idx) >= limit:
+                break
+            if idx in chosen_idx:
+                continue
+            key = (c.get("artist") or "").strip().casefold()
+            if capped and key and counts.get(key, 0) >= max_per_artist:
+                continue
+            counts[key] = counts.get(key, 0) + 1
+            chosen_idx.add(idx)
+    return [candidates[i] for i in sorted(chosen_idx)]
 
 
 async def compute_discovery_eligible(

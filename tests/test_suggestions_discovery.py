@@ -2454,3 +2454,44 @@ class TestSuggestionsDiscoveryMaxTokensGuard:
             "app/services/suggestions_discovery.py:\n"
             + "\n".join(violations)
         )
+
+
+class TestArtistSpreadSample:
+    """261128-ee3 — weekly discovery pool is random + artist-spread, not
+    the same lowest-id 200 tracks every week."""
+
+    @staticmethod
+    def _cands(n_artists, per_artist):
+        return [
+            {"track_id": a * 100 + t, "artist": f"Artist{a}"}
+            for a in range(n_artists) for t in range(per_artist)
+        ]
+
+    def test_caps_per_artist_and_preserves_input_order(self):
+        import random
+        from app.services.suggestions_discovery import _artist_spread_sample
+
+        cands = self._cands(50, 10)
+        out = _artist_spread_sample(cands, 100, rng=random.Random(1))
+        assert len(out) == 100
+        artists = [c["artist"] for c in out]
+        assert max(artists.count(a) for a in set(artists)) == 2
+        positions = [cands.index(c) for c in out]
+        assert positions == sorted(positions)
+
+    def test_varies_between_runs(self):
+        import random
+        from app.services.suggestions_discovery import _artist_spread_sample
+
+        cands = self._cands(300, 3)
+        a = _artist_spread_sample(cands, 200, rng=random.Random(1))
+        b = _artist_spread_sample(cands, 200, rng=random.Random(2))
+        assert {c["track_id"] for c in a} != {c["track_id"] for c in b}
+
+    def test_relaxes_cap_when_pool_is_artist_poor(self):
+        import random
+        from app.services.suggestions_discovery import _artist_spread_sample
+
+        cands = self._cands(2, 50)
+        out = _artist_spread_sample(cands, 30, rng=random.Random(3))
+        assert len(out) == 30

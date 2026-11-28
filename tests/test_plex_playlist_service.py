@@ -1225,3 +1225,47 @@ async def test_prune_self_heals_empty_mirror_returns_zero_count(
         f"Expected 'mirror is empty' INFO log; got "
         f"{[r.message for r in caplog.records]}"
     )
+
+
+@pytest.mark.asyncio
+async def test_prune_succeeds_when_track_vanished_from_library(
+    db_with_suggestions, strict_fake_plex_module
+):
+    """261128-ee3 REGRESSION — NAS: prune silently stopped removing anything.
+
+    A track still sitting on the Plex playlist but gone from the library
+    (Lidarr upgrade / re-import / delete) made the old per-track
+    ``plex.fetchItem(int(k))`` raise, aborting the WHOLE removal every week.
+    Here 104 is on the playlist but NOT in the server's library map, so any
+    library lookup for it would raise KeyError. Prune must still remove all
+    three non-mirror tracks.
+    """
+    strict_fake_plex_module._tracks = {
+        k: FakeTrack(k) for k in ("101", "103", "105")  # 104 vanished
+    }
+    pl = FakePlaylist(
+        rating_key="500",
+        title="Composer · Suggestions",
+        items=[FakeTrack(k) for k in ("101", "103", "104", "105")],
+    )
+    strict_fake_plex_module._playlists = {"500": pl}
+
+    _seed_suggestions_managed_playlist(
+        db_with_suggestions, plex_rating_key="500",
+    )
+    _seed_track_and_mirror(
+        db_with_suggestions, track_id=1, plex_rating_key="101", position=0,
+    )
+    db_with_suggestions.commit()
+
+    from app.services.plex_playlist_service import (
+        prune_suggestions_playlist_to_mirror,
+    )
+
+    result = await prune_suggestions_playlist_to_mirror(
+        plex_url="http://plex.local", plex_token="token-X",
+    )
+
+    assert sorted(result.removed) == ["103", "104", "105"]
+    assert result.still_present_after_remove == []
+    assert [t.ratingKey for t in pl.items()] == ["101"]

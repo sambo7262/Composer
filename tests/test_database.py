@@ -34,17 +34,23 @@ def test_foreign_keys_enabled(test_engine):
     assert fk == 1
 
 
-def test_busy_timeout_pragma_is_set_to_5000(test_engine):
-    """Quick 260528-jlg: busy_timeout=5000 lets concurrent writers wait up to
-    5s for a SQLite lock instead of failing instantly with SQLITE_BUSY.
-    Eliminates the intermittent 'database is locked' error seen during the
-    Sunday weekly maintenance tick when a webhook write contended with the
-    cron's prune/discovery writes."""
-    with test_engine.connect() as conn:
+def test_busy_timeout_pragma_is_set_to_30000():
+    """Quick 260528-jlg set busy_timeout=5000; 261128-ee3 raised it to 30s
+    because the Sunday tick still lost lock races against the library
+    sync's per-batch write transactions on the NAS.
+
+    Uses the PRODUCTION engine (app.database.get_engine, pointed at a tmp
+    DB by the autouse conftest fixture) — the ``test_engine`` fixture has
+    its own pragma listener and reports sqlite3's built-in 5000ms default,
+    which is how the original 5000 assertion passed without testing
+    anything."""
+    from app.database import get_engine
+
+    with get_engine().connect() as conn:
         result = conn.execute(text("PRAGMA busy_timeout"))
         timeout_ms = result.scalar()
 
-    assert timeout_ms == 5000
+    assert timeout_ms == 30000
 
 
 def test_phase5_migration(test_engine):

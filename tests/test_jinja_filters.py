@@ -105,6 +105,6 @@ def test_next_sunday_03_utc_in_la_returns_pt_string():
     # Saturday or Sunday depending on whether the next firing falls into the
     # current LA-day or the next (DST shift can move the wallclock hour).
     assert any(day in out for day in ("Saturday", "Sunday"))
-    # Hour is one of 7:00 / 8:00 PM depending on PST/PDT.
+    # Sun 05:00 UTC (261128-ee3) is 9:00 PM PST / 10:00 PM PDT Saturday.
     assert ":00" in out
-    assert ("7:00 PM" in out) or ("8:00 PM" in out)
+    assert ("9:00 PM" in out) or ("10:00 PM" in out)

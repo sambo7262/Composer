@@ -54,7 +54,7 @@ import asyncio
 import logging
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from typing import List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 
 import numpy as np
 from pydantic import BaseModel
@@ -90,7 +90,13 @@ DEFERRED_PLEX_RATING_KEY_SENTINEL = ""
 # vibe; the SQL ranking pool for refill_mirror_sql. Light randomization
 # within this pool gives variety without destroying taste-fit. Tunable
 # post-deploy.
-TOP_N_PER_VIBE = 100
+TOP_N_PER_VIBE = 400  # 261128-ee3: was 100 — too narrow, same tracks recycled
+
+# 261128-ee3 freshness knobs.
+SUGGESTIONS_TRACK_REPEAT_DAYS = 30   # a track can't resurface for 30d (was 14)
+SUGGESTIONS_ARTIST_COOLDOWN_DAYS = 7  # prefer artists not surfaced this week
+SUGGESTIONS_MAX_PER_ARTIST = 2       # cap per artist across the whole queue
+SUGGESTIONS_MAX_AGE_DAYS = 14        # weekly tick expires unplayed picks this old
 
 
 @dataclass
@@ -468,15 +474,17 @@ async def remove_tracks_from_suggestions_playlist(
     # to a stub before this helper is invoked).
     from plexapi.server import PlexServer
 
+    from app.services.plex_playlist_service import (
+        remove_rating_keys_from_playlist_sync,
+    )
+
     def _remove_items_sync() -> int:
         plex = PlexServer(plex_url, plex_token, timeout=30)
         playlist = plex.fetchItem(playlist_key_int)
-        # Mirror plex_playlist_service._remove_items:568-574 — per-item
-        # fetch via plex.fetchItem(int(k)) so the AST gate sees the call
-        # only inside this sync nested function (not in the async body).
-        items = [plex.fetchItem(int(k)) for k in rating_keys_to_remove]
-        playlist.removeItems(items)
-        return len(playlist.items())
+        # 261128-ee3: remove via the playlist's own items (no per-track
+        # fetchItem — a 404 on a vanished library track aborted removal).
+        remove_rating_keys_from_playlist_sync(playlist, rating_keys_to_remove)
+        return len(plex.fetchItem(playlist_key_int).items())
 
     return await asyncio.to_thread(_remove_items_sync)
 
@@ -758,7 +766,7 @@ def _read_top_n_for_vibe_sync(
     helpers cannot disagree about vibe eligibility.
     """
     fourteen_days_ago = (
-        datetime.now(timezone.utc) - timedelta(days=14)
+        datetime.now(timezone.utc) - timedelta(days=SUGGESTIONS_TRACK_REPEAT_DAYS)
     ).isoformat()
     with Session(get_engine()) as session:
         rows = session.execute(
@@ -835,7 +843,7 @@ def _read_top_n_unrated_for_vibe_sync(
     and the 14-day SuggestionHistory window.
     """
     fourteen_days_ago = (
-        datetime.now(timezone.utc) - timedelta(days=14)
+        datetime.now(timezone.utc) - timedelta(days=SUGGESTIONS_TRACK_REPEAT_DAYS)
     ).isoformat()
 
     with Session(get_engine()) as session:
@@ -941,6 +949,103 @@ def _read_top_n_unrated_for_vibe_sync(
         ]
 
 
+def _artist_key(artist: Optional[str]) -> str:
+    """Normalized artist identity (matches the discovery dedupe idiom)."""
+    return (artist or "").strip().casefold()
+
+
+def _read_artist_diversity_state_sync() -> Tuple[Dict[str, int], set]:
+    """261128-ee3 — return ``(artist_counts, cooldown_artists)``.
+
+    ``artist_counts``: normalized artist → tracks currently in the mirror.
+    ``cooldown_artists``: normalized artists surfaced in the last
+    :data:`SUGGESTIONS_ARTIST_COOLDOWN_DAYS` days (SuggestionHistory).
+    """
+    cutoff = (
+        datetime.now(timezone.utc)
+        - timedelta(days=SUGGESTIONS_ARTIST_COOLDOWN_DAYS)
+    ).isoformat()
+    with Session(get_engine()) as session:
+        mirror_rows = session.execute(
+            text(
+                """
+                SELECT t.artist FROM suggestionsmirror sm
+                JOIN track t ON t.id = sm.track_id
+                """
+            )
+        ).all()
+        recent_rows = session.execute(
+            text(
+                """
+                SELECT DISTINCT t.artist FROM suggestionhistory sh
+                JOIN track t ON t.id = sh.track_id
+                WHERE sh.surfaced_at >= :cutoff
+                """
+            ),
+            {"cutoff": cutoff},
+        ).all()
+    counts: Dict[str, int] = {}
+    for (artist,) in mirror_rows:
+        key = _artist_key(artist)
+        if key:
+            counts[key] = counts.get(key, 0) + 1
+    cooldown = {_artist_key(a) for (a,) in recent_rows if _artist_key(a)}
+    return counts, cooldown
+
+
+def select_diverse_picks(
+    pool: List[dict],
+    n: int,
+    artist_counts: Dict[str, int],
+    cooldown_artists: set,
+    max_per_artist: int = SUGGESTIONS_MAX_PER_ARTIST,
+    rng=None,
+) -> List[dict]:
+    """261128-ee3 — choose ``n`` picks from a distance-ordered ``pool``.
+
+    1. Rank-weighted random order (Efraimidis–Spirakis keys, weight
+       ``1/sqrt(rank+1)``): close matches are favored but the whole pool is
+       reachable, instead of a uniform draw from a fixed top-100.
+    2. Pass 1 takes artists under the per-artist cap AND not in cooldown;
+       pass 2 drops the cooldown; pass 3 drops the cap. So small or
+       single-artist libraries still fill the queue.
+
+    Mutates ``artist_counts`` so the cap holds across vibes in one refill.
+    Tracks with no artist are never capped.
+    """
+    import random as _random
+
+    rng = rng or _random
+    if n <= 0 or not pool:
+        return []
+    keyed = []
+    for rank, p in enumerate(pool):
+        weight = 1.0 / ((rank + 1) ** 0.5)
+        u = rng.random() or 1e-12
+        keyed.append((u ** (1.0 / weight), rank, p))
+    keyed.sort(key=lambda x: x[0], reverse=True)
+    ordered = [p for _, _, p in keyed]
+
+    chosen: List[dict] = []
+    taken: set = set()
+    for use_cooldown, use_cap in ((True, True), (False, True), (False, False)):
+        for p in ordered:
+            if len(chosen) >= n:
+                return chosen
+            if p["track_id"] in taken:
+                continue
+            key = _artist_key(p.get("artist"))
+            if key:
+                if use_cooldown and key in cooldown_artists:
+                    continue
+                if use_cap and artist_counts.get(key, 0) >= max_per_artist:
+                    continue
+                artist_counts[key] = artist_counts.get(key, 0) + 1
+            chosen.append(p)
+            taken.add(p["track_id"])
+    return chosen
+
+
 def _write_sql_refill_results_sync(
     picks: List[dict],
     event_source: str = "sql_refill",
@@ -1044,8 +1149,10 @@ async def refill_mirror_sql(
       3. Allocate the deficit across vibes proportionally; round up so
          the sum reaches deficit (largest-fractional-remainder rounding).
       4. For each vibe with allocation > 0: fetch the top-N closest
-         tracks (D-B2; archived vibes return []), then random.sample
-         (allocated_for_vibe) from that pool. Variety without destroying
+         tracks (D-B2; archived vibes return []), then pick via
+         :func:`select_diverse_picks` — rank-weighted random order, max
+         2 per artist across the queue, artists surfaced in the last 7
+         days deprioritized (261128-ee3). Variety without destroying
          taste-fit.
       5. Persist picks via ``_write_sql_refill_results_sync``.
       6. Mirror the canonical Plex push branch from the deleted Phase 7
@@ -1058,7 +1165,6 @@ async def refill_mirror_sql(
     Returns a ``RefillResult`` with ``breaker_tripped=False`` always —
     SQL refill never trips a breaker (there is no LLM cost to gate).
     """
-    import random
     import time as _time
 
     global _status
@@ -1121,6 +1227,12 @@ async def refill_mirror_sql(
     # logged at INFO level here so operators can see when it kicks in).
     picks: List[dict] = []
     fallback_vibes = 0
+    # 261128-ee3 — artist diversity state shared across every vibe in this
+    # refill, seeded from what's already queued.
+    artist_counts, cooldown_artists = await asyncio.to_thread(
+        _read_artist_diversity_state_sync
+    )
+    chosen_ids: set = set()
     for vid, n_picks in allocations.items():
         if n_picks <= 0:
             continue
@@ -1139,10 +1251,13 @@ async def refill_mirror_sql(
                     "falling back to rated TrackVibe pool (%d candidates).",
                     vid, len(pool),
                 )
+        pool = [p for p in pool if p["track_id"] not in chosen_ids]
         if not pool:
             continue
-        sample_size = min(n_picks, len(pool))
-        chosen = random.sample(pool, sample_size)
+        chosen = select_diverse_picks(
+            pool, n_picks, artist_counts, cooldown_artists,
+        )
+        chosen_ids.update(p["track_id"] for p in chosen)
         picks.extend(chosen)
     if fallback_vibes > 0:
         logger.info(
@@ -1540,3 +1655,62 @@ async def run_phase_08_3_trim_suggestions_mirror_to_target() -> None:
         "(mirror_size %d → %d, plex_removed=%d)",
         evict_count, current, current - evict_count, plex_removed,
     )
+
+
+# ---------------------------------------------------------------------------
+# 261128-ee3 — weekly expiry of stale, unplayed suggestions.
+#
+# The mirror only drained on play, so a suggestion the user skipped sat in
+# the queue forever and the weekly prune (Plex − mirror) had nothing to
+# remove. Expiry gives every pick a shelf life; the weekly tick then
+# refills fresh picks and prunes Plex down to the new mirror.
+# ---------------------------------------------------------------------------
+
+
+def _expire_stale_mirror_rows_sync(max_age_days: int) -> list[str]:
+    """Delete mirror rows added more than ``max_age_days`` ago; return their
+    plex_rating_keys. ``added_at`` is ISO-8601 UTC so string comparison is
+    chronological (same invariant as ``_evict_oldest_mirror_rows_sync``).
+    """
+    cutoff = (
+        datetime.now(timezone.utc) - timedelta(days=max_age_days)
+    ).isoformat()
+    with Session(get_engine()) as session:
+        rows = session.execute(
+            text(
+                """
+                SELECT t.plex_rating_key FROM suggestionsmirror sm
+                JOIN track t ON t.id = sm.track_id
+                WHERE sm.added_at < :cutoff
+                """
+            ),
+            {"cutoff": cutoff},
+        ).all()
+        session.execute(
+            text("DELETE FROM suggestionsmirror WHERE added_at < :cutoff"),
+            {"cutoff": cutoff},
+        )
+        session.commit()
+        return [str(r[0]) for r in rows if r[0] is not None]
+
+
+async def expire_and_refresh_suggestions(
+    max_age_days: int = SUGGESTIONS_MAX_AGE_DAYS,
+) -> Tuple[int, int]:
+    """Expire unplayed picks older than ``max_age_days`` and refill the
+    mirror with fresh picks (which ``refill_mirror_sql`` pushes to Plex).
+    Plex-side removal of the expired tracks is left to the prune step that
+    runs right after this in the weekly tick.
+
+    Returns ``(expired_count, picks_made)``.
+    """
+    expired = await asyncio.to_thread(
+        _expire_stale_mirror_rows_sync, max_age_days,
+    )
+    result = await refill_mirror_sql()
+    logger.info(
+        "expire_and_refresh_suggestions: expired %d stale picks "
+        "(> %d days), refilled %d.",
+        len(expired), max_age_days, result.picks_made,
+    )
+    return len(expired), result.picks_made

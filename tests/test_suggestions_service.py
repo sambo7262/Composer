@@ -1413,52 +1413,78 @@ class TestRemoveTracksFromSuggestionsPlaylist:
             lambda rk: True,
         )
 
-        # The stub PlexServer.fetchItem returns one stub for the
-        # playlist (mp_rating_key int cast) and one stub per track key.
-        # The playlist stub records the removeItems call and exposes
-        # items() returning a list of length post_remove_count.
-        playlist_stub = MagicMock(name="playlist")
-        post_remove_items = [MagicMock(name=f"item-{i}") for i in range(7)]
-        playlist_stub.items.return_value = post_remove_items
-        removeItems_calls: list = []
-        playlist_stub.removeItems.side_effect = (
-            lambda items: removeItems_calls.append(items)
-        )
+        # 261128-ee3: removal matches the PLAYLIST'S OWN items by ratingKey
+        # — no per-track library fetchItem (a 404 on a vanished library
+        # track used to abort the whole removal). The stub server raises
+        # for any non-playlist key to prove no track lookup happens.
+        def _item(rk):
+            m = MagicMock(name=f"item-{rk}")
+            m.ratingKey = rk
+            return m
 
-        track_stubs: dict = {
-            10: MagicMock(name="track-10"),
-            11: MagicMock(name="track-11"),
-            12: MagicMock(name="track-12"),
-        }
+        on_playlist = [_item(k) for k in (10, 11, 12, 20, 21)]
+        state = {"items": list(on_playlist)}
+        removeItems_calls: list = []
+
+        def _remove(items):
+            removeItems_calls.append(list(items))
+            drop = {i.ratingKey for i in items}
+            state["items"] = [i for i in state["items"] if i.ratingKey not in drop]
+
+        playlist_stub = MagicMock(name="playlist")
+        playlist_stub.items.side_effect = lambda: list(state["items"])
+        playlist_stub.removeItems.side_effect = _remove
 
         class _StubPlexServer:
             def __init__(self, url, token, timeout=None):
-                self.url = url
-                self.token = token
+                pass
 
             def fetchItem(self, key):
-                # int cast → playlist key 12345 vs track keys 10/11/12.
                 if key == 12345:
                     return playlist_stub
-                return track_stubs[int(key)]
+                raise AssertionError(f"unexpected library lookup: {key!r}")
 
         monkeypatch.setattr(_plexsvr, "PlexServer", _StubPlexServer)
 
+        # "99" is not on the playlist (already gone) — must be tolerated.
         result = _run_async(
             remove_tracks_from_suggestions_playlist(
                 "http://localhost:32400", "tok", "12345",
-                ["10", "11", "12"],
+                ["10", "11", "12", "99"],
             )
         )
-        # Post-removal item count from playlist.items() len.
-        assert result == 7
-        # removeItems called exactly once with the 3 fetched track stubs,
-        # in order.
+        assert result == 2
         assert len(removeItems_calls) == 1
-        passed_items = removeItems_calls[0]
-        assert passed_items == [
-            track_stubs[10], track_stubs[11], track_stubs[12],
-        ]
+        assert [i.ratingKey for i in removeItems_calls[0]] == [10, 11, 12]
+
+    def test_remove_falls_back_per_item_when_batch_fails(self):
+        """261128-ee3 — one item Plex refuses must not block the others."""
+        from unittest.mock import MagicMock
+        from app.services.plex_playlist_service import (
+            remove_rating_keys_from_playlist_sync,
+        )
+
+        items = []
+        for rk in (1, 2, 3):
+            m = MagicMock(name=f"item-{rk}")
+            m.ratingKey = rk
+            items.append(m)
+        removed: list = []
+
+        def _remove(batch):
+            if len(batch) > 1:
+                raise RuntimeError("batch rejected")
+            if batch[0].ratingKey == 2:
+                raise RuntimeError("bad item")
+            removed.append(batch[0].ratingKey)
+
+        playlist = MagicMock()
+        playlist.items.return_value = items
+        playlist.removeItems.side_effect = _remove
+
+        missing = remove_rating_keys_from_playlist_sync(playlist, ["1", "2", "3"])
+        assert removed == [1, 3]
+        assert missing == []
 
 
 class TestUnratedSqlRefill:
@@ -1908,3 +1934,113 @@ class TestRefillFallbackToRated:
         # unrated is available.
         assert picked_ids.issubset(set(unrated_ids))
         assert picked_ids.isdisjoint(set(rated_ids))
+
+
+# ---------------------------------------------------------------------------
+# 261128-ee3 — suggestions freshness: diversity selection + weekly expiry.
+# ---------------------------------------------------------------------------
+
+
+class TestSelectDiversePicks:
+    @staticmethod
+    def _pool(spec):
+        """spec: list of artist names in distance order."""
+        return [
+            {"track_id": i, "artist": a, "distance": i * 0.01}
+            for i, a in enumerate(spec)
+        ]
+
+    def test_caps_tracks_per_artist(self):
+        import random
+        from app.services.suggestions_service import select_diverse_picks
+
+        pool = self._pool(["A"] * 10 + ["B"] * 10 + ["C"] * 10)
+        picks = select_diverse_picks(
+            pool, 6, {}, set(), rng=random.Random(1),
+        )
+        artists = [p["artist"] for p in picks]
+        assert len(picks) == 6
+        assert all(artists.count(a) == 2 for a in "ABC")
+
+    def test_existing_queue_counts_toward_cap(self):
+        import random
+        from app.services.suggestions_service import select_diverse_picks
+
+        pool = self._pool(["A"] * 5 + ["B"] * 5)
+        counts = {"a": 2}  # queue already holds 2 by artist A
+        picks = select_diverse_picks(
+            pool, 2, counts, set(), rng=random.Random(2),
+        )
+        assert [p["artist"] for p in picks] == ["B", "B"]
+
+    def test_cooldown_artists_deprioritized(self):
+        import random
+        from app.services.suggestions_service import select_diverse_picks
+
+        pool = self._pool(["A"] * 5 + ["B"] * 5)
+        picks = select_diverse_picks(
+            pool, 2, {}, {"a"}, rng=random.Random(3),
+        )
+        assert {p["artist"] for p in picks} == {"B"}
+
+    def test_relaxes_to_fill_single_artist_pool(self):
+        import random
+        from app.services.suggestions_service import select_diverse_picks
+
+        pool = self._pool(["Solo"] * 8)
+        picks = select_diverse_picks(
+            pool, 5, {}, {"solo"}, rng=random.Random(4),
+        )
+        assert len(picks) == 5
+        assert len({p["track_id"] for p in picks}) == 5
+
+    def test_reaches_beyond_the_closest_matches(self):
+        """Weighted, not top-k: across many draws the tail gets picked."""
+        import random
+        from app.services.suggestions_service import select_diverse_picks
+
+        pool = self._pool([f"X{i}" for i in range(400)])
+        rng = random.Random(5)
+        seen = set()
+        for _ in range(50):
+            seen.update(
+                p["track_id"]
+                for p in select_diverse_picks(pool, 5, {}, set(), rng=rng)
+            )
+        assert max(seen) >= 100
+
+
+class TestExpireAndRefresh:
+    def test_expires_only_stale_rows_and_refills(self, db_phase7, monkeypatch):
+        from datetime import timedelta
+        from unittest.mock import AsyncMock
+        from app.models.suggestions import SuggestionsMirror
+        from app.models.track import Track
+        from app.services import suggestions_service
+
+        now = datetime.now(timezone.utc)
+        for i, age in enumerate((20, 15, 3)):
+            t = Track(plex_rating_key=f"rk-{i}", title=f"T{i}", artist="A")
+            db_phase7.add(t)
+            db_phase7.commit()
+            db_phase7.refresh(t)
+            db_phase7.add(SuggestionsMirror(
+                track_id=t.id, position=i,
+                added_at=(now - timedelta(days=age)).isoformat(),
+            ))
+        db_phase7.commit()
+
+        refill = AsyncMock(return_value=suggestions_service.RefillResult(
+            picks_made=2, shortlist_size=0, latency_ms=0,
+            cost_usd=0.0, breaker_tripped=False,
+        ))
+        monkeypatch.setattr(suggestions_service, "refill_mirror_sql", refill)
+
+        expired, refilled = _run_async(
+            suggestions_service.expire_and_refresh_suggestions(14)
+        )
+        assert (expired, refilled) == (2, 2)
+        refill.assert_awaited_once()
+        db_phase7.expire_all()
+        remaining = db_phase7.exec(select(SuggestionsMirror)).all()
+        assert len(remaining) == 1

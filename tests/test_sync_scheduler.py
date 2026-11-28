@@ -580,7 +580,7 @@ class TestScheduleWeeklyMaintenance:
     id keep working.
     """
 
-    def test_registers_one_cron_job_at_sun_03_utc(self):
+    def test_registers_one_cron_job_at_sun_05_utc(self):
         from apscheduler.triggers.cron import CronTrigger
 
         sync_scheduler.schedule_weekly_maintenance()
@@ -608,7 +608,8 @@ class TestScheduleWeeklyMaintenance:
             (f for f in job.trigger.fields if f.name == "minute"), None,
         )
         assert day_field is not None and "sun" in str(day_field).lower()
-        assert hour_field is not None and "3" in str(hour_field)
+        # 261128-ee3: moved off the 03:00 UTC library-sync collision.
+        assert hour_field is not None and str(hour_field) == "5"
         assert minute_field is not None and "0" in str(minute_field)
 
         # The wired callable is the combined tick, not the bare
@@ -917,3 +918,79 @@ class TestStartSchedulerLibrarySyncCatchUp:
             f"NOT schedule a second catch-up; got={library_catch_up}"
         )
 
+
+
+class TestWeeklyLockRetry:
+    """261128-ee3 — a SQLite lock error in the weekly tick schedules an
+    automatic re-run instead of waiting for a manual retry."""
+
+    def _patch_steps(self, monkeypatch, *, expire_exc=None):
+        from unittest.mock import AsyncMock
+        from app.services import (
+            discovery_service, plex_playlist_service,
+            suggestions_discovery, suggestions_service,
+        )
+
+        monkeypatch.setattr(
+            suggestions_service, "_read_plex_creds_sync", lambda: ("", ""),
+        )
+        monkeypatch.setattr(
+            suggestions_service, "expire_and_refresh_suggestions",
+            AsyncMock(side_effect=expire_exc, return_value=(0, 0)),
+        )
+        monkeypatch.setattr(
+            plex_playlist_service, "prune_suggestions_playlist_to_mirror",
+            AsyncMock(return_value=plex_playlist_service.PruneResult()),
+        )
+        monkeypatch.setattr(
+            suggestions_discovery, "discovery_call_weekly", AsyncMock(),
+        )
+        monkeypatch.setattr(
+            discovery_service, "artist_discovery_call_weekly", AsyncMock(),
+        )
+        monkeypatch.setattr(
+            discovery_service, "update_weekly_cron_state", AsyncMock(),
+        )
+
+    def test_lock_error_schedules_retry(self, monkeypatch):
+        import asyncio
+        from sqlalchemy.exc import OperationalError
+
+        self._patch_steps(
+            monkeypatch,
+            expire_exc=OperationalError(
+                "UPDATE", {}, Exception("database is locked"),
+            ),
+        )
+        asyncio.run(sync_scheduler._weekly_maintenance_tick())
+        job = sync_scheduler.get_scheduler().get_job(
+            "weekly_maintenance_lock_retry"
+        )
+        assert job is not None
+        assert job.kwargs == {"attempt": 2}
+
+    def test_gives_up_after_max_attempts(self, monkeypatch):
+        import asyncio
+        from sqlalchemy.exc import OperationalError
+
+        self._patch_steps(
+            monkeypatch,
+            expire_exc=OperationalError(
+                "UPDATE", {}, Exception("database table is locked"),
+            ),
+        )
+        asyncio.run(sync_scheduler._weekly_maintenance_tick(
+            attempt=sync_scheduler.WEEKLY_LOCK_MAX_ATTEMPTS,
+        ))
+        assert sync_scheduler.get_scheduler().get_job(
+            "weekly_maintenance_lock_retry"
+        ) is None
+
+    def test_non_lock_error_does_not_retry(self, monkeypatch):
+        import asyncio
+
+        self._patch_steps(monkeypatch, expire_exc=RuntimeError("boom"))
+        asyncio.run(sync_scheduler._weekly_maintenance_tick())
+        assert sync_scheduler.get_scheduler().get_job(
+            "weekly_maintenance_lock_retry"
+        ) is None

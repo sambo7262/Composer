@@ -483,6 +483,45 @@ def _read_suggestions_mirror_rating_keys_sync() -> set[str]:
         return {str(r[0]) for r in rows if r[0] is not None}
 
 
+def remove_rating_keys_from_playlist_sync(playlist, rating_keys) -> list[str]:
+    """261128-ee3 — remove tracks from a Plex playlist using the playlist's
+    OWN item objects, never a per-track ``plex.fetchItem(k)`` lookup.
+
+    The old per-track lookup 404'd whenever a track had left the library
+    (Lidarr upgrade, re-import, deletion) while still sitting on the
+    playlist — and that single NotFound aborted the whole removal, every
+    week, forever. Matching against ``playlist.items()`` needs no library
+    lookup at all.
+
+    Tries one batched ``removeItems``; if Plex rejects it, falls back to
+    per-item removal so one bad item can't block the rest. Returns the
+    requested keys that were NOT on the playlist (already gone — fine).
+    Sync: call via ``asyncio.to_thread``.
+    """
+    wanted = {str(k) for k in rating_keys}
+    items = [it for it in playlist.items() if str(it.ratingKey) in wanted]
+    if items:
+        try:
+            playlist.removeItems(items)
+        except Exception:
+            logger.warning(
+                "remove_rating_keys_from_playlist_sync: batch removeItems "
+                "failed; retrying %d items one at a time.", len(items),
+                exc_info=True,
+            )
+            for it in items:
+                try:
+                    playlist.removeItems([it])
+                except Exception:
+                    logger.warning(
+                        "remove_rating_keys_from_playlist_sync: could not "
+                        "remove ratingKey=%s; skipping.", it.ratingKey,
+                        exc_info=True,
+                    )
+    found = {str(it.ratingKey) for it in items}
+    return sorted(wanted - found)
+
+
 # Sentinel for "Plex playlist not yet materialized" (mirror of the constant
 # in suggestions_service). Hardcoded here to avoid a circular import.
 _DEFERRED_PLEX_RATING_KEY_SENTINEL = ""
@@ -568,10 +607,10 @@ async def prune_suggestions_playlist_to_mirror(
     def _remove_items(keys_to_remove: list[str]) -> int:
         plex = PlexServer(plex_url, plex_token, timeout=30)
         playlist = plex.fetchItem(_playlist_key_int)
-        # Fetch each track item individually with int cast (GAP-03).
-        items = [plex.fetchItem(int(k)) for k in keys_to_remove]
-        playlist.removeItems(items)
-        return len(playlist.items())
+        # 261128-ee3: remove via the playlist's own items — a per-track
+        # fetchItem 404 on a vanished library track used to abort the prune.
+        remove_rating_keys_from_playlist_sync(playlist, keys_to_remove)
+        return len(plex.fetchItem(_playlist_key_int).items())
 
     # FIRST TRY: read current Plex playlist contents.
     # On NotFound, self-heal by re-materializing from mirror (260517-l84).

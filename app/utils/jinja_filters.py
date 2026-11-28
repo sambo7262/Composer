@@ -41,10 +41,10 @@ def local_time(value: Any, fmt: str = "%Y-%m-%d %H:%M %Z") -> str:
 
 
 def next_sunday_03_utc_in_la() -> str:
-    """Return the next "Sunday 03:00 UTC" weekly cron firing, rendered in LA.
+    """Return the next Sunday weekly cron firing, rendered in LA.
 
-    The weekly maintenance tick is anchored to Sun 03:00 UTC (CronTrigger in
-    sync_scheduler.py). For UI surfaces that show "your next tick fires at..."
+    The weekly maintenance tick is anchored to Sun 05:00 UTC (CronTrigger in
+    sync_scheduler.py; moved from 03:00 in 261128-ee3 — the name is legacy). For UI surfaces that show "your next tick fires at..."
     we render the next occurrence in America/Los_Angeles so the user sees the
     familiar weekday/time (e.g. "Saturday May 17 at 8:00 PM PDT"). DST is
     handled automatically by zoneinfo.
@@ -52,7 +52,7 @@ def next_sunday_03_utc_in_la() -> str:
     now_utc = datetime.now(timezone.utc)
     days_ahead = (6 - now_utc.weekday()) % 7  # Mon=0 ... Sun=6
     next_tick_utc = (now_utc + timedelta(days=days_ahead)).replace(
-        hour=3, minute=0, second=0, microsecond=0,
+        hour=5, minute=0, second=0, microsecond=0,
     )
     if next_tick_utc <= now_utc:
         next_tick_utc += timedelta(days=7)

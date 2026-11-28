@@ -193,8 +193,12 @@ def schedule_discovery_call_weekly() -> None:
     )
 
 
-async def _weekly_maintenance_tick() -> None:
-    """Phase 7.1 follow-up — combined Sunday 03:00 UTC maintenance tick.
+async def _weekly_maintenance_tick(attempt: int = 1) -> None:
+    """Phase 7.1 follow-up — combined Sunday maintenance tick (05:00 UTC
+    since 261128-ee3; it used to collide with the 03:00 UTC library sync).
+
+    ``attempt`` > 1 means this is an automatic re-run after SQLite lock
+    errors (see :func:`_schedule_weekly_lock_retry`).
 
     Order (NON-NEGOTIABLE — prune MUST run before discovery so the fresh
     LLM picks land in a freshly-pruned Plex playlist):
@@ -218,6 +222,26 @@ async def _weekly_maintenance_tick() -> None:
 
     plex_url, plex_token = await asyncio.to_thread(_read_plex_creds_sync)
 
+    # 261128-ee3 — any step that dies on a SQLite lock triggers one
+    # delayed re-run of the whole tick (manual retry always worked).
+    lock_errors: list[str] = []
+
+    # Step 0 (261128-ee3): expire unplayed picks older than 14 days and
+    # refill fresh ones, so the playlist rotates weekly even when the user
+    # skips suggestions. Runs BEFORE prune so prune drops the expired
+    # tracks from Plex.
+    try:
+        from app.services.suggestions_service import (
+            expire_and_refresh_suggestions,
+        )
+        await expire_and_refresh_suggestions()
+    except Exception as exc:
+        if _is_lock_error(exc):
+            lock_errors.append(f"expire: {exc}")
+        logger.exception(
+            "Weekly maintenance step 0: expire/refresh failed; continuing."
+        )
+
     try:
         result = await prune_suggestions_playlist_to_mirror(
             plex_url, plex_token,
@@ -230,7 +254,9 @@ async def _weekly_maintenance_tick() -> None:
             result.final_plex_count,
             len(result.still_present_after_remove),
         )
-    except Exception:
+    except Exception as exc:
+        if _is_lock_error(exc):
+            lock_errors.append(f"prune: {exc}")
         # Best-effort — prune failure must not block discovery.
         logger.exception(
             "Weekly maintenance: prune step failed; continuing to "
@@ -238,6 +264,14 @@ async def _weekly_maintenance_tick() -> None:
         )
 
     await discovery_call_weekly()
+    # discovery_call_weekly swallows its own errors into its status.
+    try:
+        from app.services import suggestions_discovery as _sd
+        _sd_err = _sd.get_state().last_error
+        if _sd.get_state().state == "error" and _is_lock_error(_sd_err):
+            lock_errors.append(f"discovery: {_sd_err}")
+    except Exception:
+        pass
 
     # Phase 8 D-B1 — step 3: artist discovery. Best-effort.
     # Lazy import to keep the import-graph minimal and avoid circular dep
@@ -245,8 +279,14 @@ async def _weekly_maintenance_tick() -> None:
     try:
         from app.services.discovery_service import artist_discovery_call_weekly
         await artist_discovery_call_weekly()
+        from app.services import discovery_service as _ds
+        _ds_err = _ds.get_state().last_error
+        if _is_lock_error(_ds_err):
+            lock_errors.append(f"artist discovery: {_ds_err}")
         logger.info("Weekly maintenance step 3: artist discovery ok")
-    except Exception:
+    except Exception as exc:
+        if _is_lock_error(exc):
+            lock_errors.append(f"artist discovery: {exc}")
         logger.exception(
             "Weekly maintenance step 3: artist discovery failed; "
             "continuing to step 4."
@@ -261,10 +301,60 @@ async def _weekly_maintenance_tick() -> None:
             datetime.now(timezone.utc).isoformat(),
         )
         logger.info("Weekly maintenance step 4: WeeklyCronState stamp ok")
-    except Exception:
+    except Exception as exc:
+        if _is_lock_error(exc):
+            lock_errors.append(f"stamp: {exc}")
         logger.exception(
             "Weekly maintenance step 4: WeeklyCronState stamp failed."
         )
+
+    if lock_errors:
+        _schedule_weekly_lock_retry(attempt, lock_errors)
+
+
+# 261128-ee3 — automatic lock retry for the weekly tick.
+WEEKLY_LOCK_RETRY_DELAY_MINUTES = 10
+WEEKLY_LOCK_MAX_ATTEMPTS = 3
+
+
+def _is_lock_error(exc_or_msg) -> bool:
+    """True for SQLite 'database is locked' / 'database table is locked'."""
+    if exc_or_msg is None:
+        return False
+    return "is locked" in str(exc_or_msg).lower()
+
+
+def _schedule_weekly_lock_retry(attempt: int, lock_errors: list[str]) -> None:
+    """Re-run the whole weekly tick in a few minutes after a lock failure.
+
+    Every step is idempotent (expiry/refill/prune converge on the mirror;
+    discovery dedupes), so re-running everything is safe and simpler than
+    tracking which step failed.
+    """
+    from apscheduler.triggers.date import DateTrigger
+
+    if attempt >= WEEKLY_LOCK_MAX_ATTEMPTS:
+        logger.error(
+            "Weekly maintenance: SQLite lock errors persisted after %d "
+            "attempts; giving up until next week (or run it manually). "
+            "Errors: %s", attempt, lock_errors,
+        )
+        return
+    run_at = datetime.now(timezone.utc) + timedelta(
+        minutes=WEEKLY_LOCK_RETRY_DELAY_MINUTES,
+    )
+    logger.warning(
+        "Weekly maintenance attempt %d hit SQLite lock errors (%s); "
+        "retrying at %s.", attempt, lock_errors, run_at.isoformat(),
+    )
+    get_scheduler().add_job(
+        _weekly_maintenance_tick,
+        trigger=DateTrigger(run_date=run_at),
+        kwargs={"attempt": attempt + 1},
+        id="weekly_maintenance_lock_retry",
+        replace_existing=True,
+        name=f"Weekly maintenance lock retry (attempt {attempt + 1})",
+    )
 
 
 def schedule_weekly_maintenance() -> None:
@@ -289,18 +379,24 @@ def schedule_weekly_maintenance() -> None:
     scheduler = get_scheduler()
     if scheduler.get_job("discovery_call_weekly"):
         scheduler.remove_job("discovery_call_weekly")
+    # 261128-ee3: 05:00 UTC, not 03:00 — 03:00 is the daily library sync
+    # (which chains into Essentia analysis) and 04:00 is the soft-negative
+    # sweep. Running alongside the sync caused the Sunday lock errors.
     scheduler.add_job(
         _weekly_maintenance_tick,
         trigger=CronTrigger(
-            day_of_week="sun", hour=3, minute=0, timezone="UTC",
+            day_of_week="sun", hour=5, minute=0, timezone="UTC",
         ),
         id="discovery_call_weekly",
         replace_existing=True,
-        name="Weekly maintenance: prune + discovery (Sundays 03:00 UTC)",
+        coalesce=True,
+        misfire_grace_time=3600,
+        max_instances=1,
+        name="Weekly maintenance: expire + prune + discovery (Sundays 05:00 UTC)",
     )
     logger.info(
-        "Scheduled weekly maintenance (prune + discovery) on Sundays at "
-        "03:00 UTC"
+        "Scheduled weekly maintenance (expire + prune + discovery) on "
+        "Sundays at 05:00 UTC"
     )
 
 

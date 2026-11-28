@@ -30,7 +30,9 @@ def get_engine():
             """Set SQLite pragmas on every connection: WAL mode and foreign keys."""
             cursor = dbapi_conn.cursor()
             cursor.execute("PRAGMA journal_mode=WAL")
-            cursor.execute("PRAGMA busy_timeout=5000")
+            # 261128-ee3: 5s was not enough on the NAS — a full library sync
+            # holds a write lock per 200-track batch. 30s gives real headroom.
+            cursor.execute("PRAGMA busy_timeout=30000")
             cursor.execute("PRAGMA foreign_keys=ON")
             cursor.close()
 
