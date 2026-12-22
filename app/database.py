@@ -95,6 +95,11 @@ def _migrate_add_columns(engine) -> None:
         # Phase 6 (D-29) — pending slot-in flag (D-17 retroactive auto-slot).
         # SQLite has no BOOL; INTEGER 0/1 with DEFAULT 0.
         "pending_slot_in": "INTEGER DEFAULT 0",
+        # Phase 10 (SYNC-05/07) — Plex library signals. No DEFAULT: NULL
+        # means "no signal" (D-05) and filters never exclude on NULL.
+        "rating_count": "INTEGER",
+        "skip_count": "INTEGER",
+        "artist_popularity_rank": "INTEGER",
     }
 
     for col_name, col_type in new_columns.items():

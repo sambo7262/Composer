@@ -64,6 +64,18 @@ def _upsert_tracks_sync(track_dicts: list[dict]) -> None:
                 existing.synced_at = now
                 if "file_path" in td:
                     existing.file_path = td["file_path"]
+                # Phase 10 (SYNC-06, D-03): full sync refreshes library
+                # signals on EXISTING rows. view_count is refreshed alongside
+                # skip_count so the skip filter (skip_count >= view_count)
+                # compares two values from the same Plex snapshot.
+                # user_rating is deliberately NOT refreshed here — it is
+                # owned by the event / rating-sync path.
+                if "rating_count" in td:
+                    existing.rating_count = td["rating_count"]
+                if "skip_count" in td:
+                    existing.skip_count = td["skip_count"]
+                if "view_count" in td:
+                    existing.view_count = td["view_count"] or 0
                 session.add(existing)
             else:
                 track = Track(
@@ -78,6 +90,9 @@ def _upsert_tracks_sync(track_dicts: list[dict]) -> None:
                     updated_at=td["updated_at"],
                     synced_at=now,
                     file_path=td.get("file_path"),
+                    rating_count=td.get("rating_count"),
+                    skip_count=td.get("skip_count"),
+                    view_count=td.get("view_count", 0) or 0,
                 )
                 session.add(track)
         session.commit()

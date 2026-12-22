@@ -58,6 +58,15 @@ class Track(SQLModel, table=True):
     # NULL until backfilled; Plan 02 _get_in_library_mbids_sync filters out NULLs.
     plex_artist_mbid: Optional[str] = Field(default=None, index=True)
 
+    # Phase 10 (SYNC-05/07) — Plex library signals, refreshed on every full sync.
+    # rating_count = Plex ratingCount (Last.fm listener count); NULL = no signal.
+    rating_count: Optional[int] = Field(default=None)
+    # skip_count = Plex skipCount; NULL = no signal (filters never exclude on NULL).
+    skip_count: Optional[int] = Field(default=None)
+    # 1 = artist's most-listened track by rating_count (ranked WITHIN artist,
+    # never globally). NULL when rating_count is NULL. Recomputed post-sync.
+    artist_popularity_rank: Optional[int] = Field(default=None)
+
 
 class SyncState(SQLModel, table=True):
     """Tracks the last sync timestamp and total track count."""

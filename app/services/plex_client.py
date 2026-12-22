@@ -36,6 +36,10 @@ def _map_track(t) -> dict:
         "user_rating": getattr(t, "userRating", None),
         "last_viewed_at": last_viewed.isoformat() if last_viewed else None,
         "view_count": getattr(t, "viewCount", 0) or 0,
+        # Phase 10 (SYNC-05, D-01): Plex ratingCount (Last.fm listeners) and
+        # skipCount. Defensive getattr — NULL means "no signal" (D-05).
+        "rating_count": getattr(t, "ratingCount", None),
+        "skip_count": getattr(t, "skipCount", None),
     }
 
 
