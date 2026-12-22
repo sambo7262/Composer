@@ -2,16 +2,16 @@
 gsd_state_version: 1.0
 milestone: v2.1
 milestone_name: Suggestions Freshness
-status: executing
+status: verifying
 stopped_at: Phase 7 context gathered via /gsd-discuss-phase. Four gray areas resolved (refill cadence + bootstrap, shortlist composition, queue UI + dismiss interaction, skip-tracking calibration); 13 implementation decisions captured in `07-CONTEXT.md`. Researcher and planner can proceed without re-asking the user. The system-prompt-caching fix (Anthropic >2048-token minimum that bit Phase 6.2) is folded into Phase 7 D-07 as the shared longer preamble — load-bearing for SC4 ("`cache_read_input_tokens` accumulating").
-last_updated: "2026-12-22T23:08:19.951Z"
+last_updated: "2026-12-22T23:14:16.141Z"
 last_activity: 2026-12-22
 progress:
   total_phases: 2
-  completed_phases: 1
+  completed_phases: 2
   total_plans: 6
-  completed_plans: 5
-  percent: 50
+  completed_plans: 6
+  percent: 100
 ---
 
 # Project State
@@ -27,7 +27,7 @@ See: .planning/PROJECT.md (updated 2026-05-08)
 
 Phase: 11 (Share-Based Queue Mix) — EXECUTING
 Plan: 3 of 3
-Status: Ready to execute
+Status: Phase complete — ready for verification
 Last activity: 2026-12-22
 
 ### v2.0 Phase Snapshot
@@ -87,6 +87,7 @@ Last activity: 2026-12-22
 | Phase 10 P03 | 15min | 2 tasks | 4 files |
 | Phase 11 P01 | 20min | 2 tasks | 5 files |
 | Phase 11 P02 | 25min | 2 tasks | 3 files |
+| Phase 11 P03 | 12min | 1 tasks | 3 files |
 
 ## Accumulated Context
 
@@ -174,6 +175,7 @@ Recent decisions affecting current work:
 - [Phase 11]: share pools return vibe_id/distance None with own rationale; pool exclusions in one SQL fragment
 - [Phase 11]: Phase 11: refill picks special shares before vibe-fit; vibe_target = vibe_fit allocation + overflow (no-stall)
 - [Phase 11]: Phase 11 D-10: rediscovery rows excluded at _read_mirror_rows_with_song_sync; NULL-source rows still evicted
+- [Phase 11]: Phase 11 D-12: debug queue mix counts every mirror row; row label shows raw source, NULL renders as 'vibe_fit (legacy)'
 
 ### Pending Todos
 
@@ -214,7 +216,7 @@ Recent decisions affecting current work:
 
 ## Session Continuity
 
-Last session: 2026-12-22T23:08:13.364Z
+Last session: 2026-12-22T23:14:11.519Z
 Stopped at: Phase 7 context gathered via /gsd-discuss-phase. Four gray areas resolved (refill cadence + bootstrap, shortlist composition, queue UI + dismiss interaction, skip-tracking calibration); 13 implementation decisions captured in `07-CONTEXT.md`. Researcher and planner can proceed without re-asking the user. The system-prompt-caching fix (Anthropic >2048-token minimum that bit Phase 6.2) is folded into Phase 7 D-07 as the shared longer preamble — load-bearing for SC4 ("`cache_read_input_tokens` accumulating").
 Resume file: None
 Next actions:

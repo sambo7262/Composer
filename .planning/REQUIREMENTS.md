@@ -38,7 +38,7 @@
 
 ### Observability
 
-- [ ] **DEBUG-06**: Each queued pick records which share it came from, and the Suggestions debug surface shows the current mix (count per share), so NAS UAT can confirm the shares and overflow behaviour.
+- [x] **DEBUG-06**: Each queued pick records which share it came from, and the Suggestions debug surface shows the current mix (count per share), so NAS UAT can confirm the shares and overflow behaviour.
 
 ## Future Requirements
 
@@ -73,6 +73,6 @@
 | SUGG-23 | Phase 11 | Complete |
 | SUGG-24 | Phase 11 | Complete |
 | SUGG-25 | Phase 11 | Complete |
-| DEBUG-06 | Phase 11 | Pending |
+| DEBUG-06 | Phase 11 | Complete |
 
 **Coverage:** 15/15 requirements mapped ✓

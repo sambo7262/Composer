@@ -47,7 +47,7 @@ Archives: [`v2.0-ROADMAP.md`](milestones/v2.0-ROADMAP.md), [`v2.0-REQUIREMENTS.m
 ### Phases
 
 - [x] **Phase 10: Library Signals + Suggestion Filters** — sync popularity/skip counts, within-artist popularity rank, song-level dedupe, skip filter, queue size 40 (completed 2026-12-22)
-- [ ] **Phase 11: Share-Based Queue Mix** — 60/20/10/10 set-share refill with overflow to unrated vibe-fit, rediscovery, new-arrival boost, per-share debug view
+- [x] **Phase 11: Share-Based Queue Mix** — 60/20/10/10 set-share refill with overflow to unrated vibe-fit, rediscovery, new-arrival boost, per-share debug view (completed 2026-12-22)
 
 ### Phase 10: Library Signals + Suggestion Filters
 
@@ -105,7 +105,7 @@ Plans:
 **Wave 2** *(blocked on Wave 1 completion)*
 
 - [x] 11-02-PLAN.md — Share-aware refill_mirror_sql: allocation vs current mix, overflow to vibe-fit, shuffle, per-share log; rediscovery rows protected from rated-song eviction (SUGG-21..25)
-- [ ] 11-03-PLAN.md — /debug/suggestions queue mix (count vs target per share) + per-row source (DEBUG-06)
+- [x] 11-03-PLAN.md — /debug/suggestions queue mix (count vs target per share) + per-row source (DEBUG-06)
 
 **Key Concerns**:
 
@@ -120,6 +120,6 @@ Plans:
 | Phase | Milestone | Plans | Status |
 |-------|-----------|-------|--------|
 | 10. Library Signals + Suggestion Filters | 3/3 | Complete   | 2026-12-22 |
-| 11. Share-Based Queue Mix | 2/3 | In Progress|  |
+| 11. Share-Based Queue Mix | 3/3 | Complete   | 2026-12-22 |
 
 Deferred: ENG-02 (played-but-not-rated nudge) — user chose to keep it out of v2.1.
