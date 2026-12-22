@@ -50,34 +50,55 @@ Archives: [`v2.0-ROADMAP.md`](milestones/v2.0-ROADMAP.md), [`v2.0-REQUIREMENTS.m
 - [ ] **Phase 11: Share-Based Queue Mix** — 60/20/10/10 set-share refill with overflow to unrated vibe-fit, rediscovery, new-arrival boost, per-share debug view
 
 ### Phase 10: Library Signals + Suggestion Filters
+
 **Goal**: Composer knows each track's popularity within its artist and how often it's skipped, and the Suggestions queue never contains already-rated songs, duplicate copies, or skip-heavy tracks — at a target size of 40
 **Depends on**: v2.0 Phase 7.1 (SQL refill + weekly discovery) and quick 261128-ee3 (variety rules, prune, duplicate-playlist fixes)
 **Requirements**: SYNC-05, SYNC-06, SYNC-07, SUGG-15, SUGG-16, SUGG-17, SUGG-18, SUGG-19, SUGG-20
 **Success Criteria** (what must be TRUE):
+
   1. After the deploy and first sync, tracks show non-null popularity and skip counts where Plex has them, and each artist's most-listened tracks hold the top within-artist ranks
   2. No song the user has rated on any album (normalized artist + title) appears in `Composer · Suggestions`, and no song appears twice in the queue
   3. Rating a track in Plexamp removes any other copy of that song from the queue (mirror + Plex) within one event cycle
   4. Unrated tracks skipped ≥2 times (and at least as often as played) stop appearing in the queue
   5. The queue refills to 40 tracks, and weekly prune/discovery respect the new target
-**Plans**: TBD
+
+**Plans**: 3 plans
+Plans:
+**Wave 1**
+
+- [ ] 10-01-PLAN.md — Track rating_count/skip_count/artist_popularity_rank: migration, Plex mapping, upsert refresh, post-sync rank + log (SYNC-05/06/07)
+
+**Wave 2** *(blocked on Wave 1 completion)*
+
+- [ ] 10-02-PLAN.md — Shared song-key module; refill + discovery filters (rated song, dedupe, skip), target 40, picks range (4, 9) (SUGG-15/16/19/20)
+
+**Wave 3** *(blocked on Wave 2 completion)*
+
+- [ ] 10-03-PLAN.md — Rating hook removes queued sibling copies; one-shot MigrationLog song-dedupe cleanup (SUGG-17/18)
+
 **Key Concerns**:
+
   - Sync is delta-only — popularity/skip backfill must be a one-shot `MigrationLog`-gated job (see project MigrationLog pattern) and must not block startup on a ~10k-track library; batch PlexAPI calls via `asyncio.to_thread`.
   - `ratingCount`/`skipCount` may be absent on partial PlexAPI objects — use defensive `getattr` like the Phase 5 fields.
   - Reuse the `_canonical_rating_keys_sync` normalization (casefold + strip) so vibe playlists and Suggestions agree on what "same song" means; SQLite `lower()` ≠ Python `casefold()` — filter in Python or register a SQL function.
   - Schema change needs the startup column-add migration path (prior NAS lesson: new columns on an existing DB).
 
 ### Phase 11: Share-Based Queue Mix
+
 **Goal**: Every refill builds the queue from fixed shares — 60% unrated vibe-fit, 20% popular-unrated (by within-artist rank), 10% rediscovered 5★ favorites unplayed 6+ months, 10% recently added — with any shortfall flowing to unrated vibe-fit, and the user can see the mix
 **Depends on**: Phase 10 (popularity rank, skip filter, dedupe, target size)
 **Requirements**: SUGG-21, SUGG-22, SUGG-23, SUGG-24, SUGG-25, DEBUG-06
 **Success Criteria** (what must be TRUE):
+
   1. A full refill to 40 yields roughly 24 / 8 / 4 / 4 picks across the four shares when each pool has enough eligible tracks
   2. Popular-unrated picks come from many different artists (each artist's own top tracks), not dominated by a few large artists
   3. Rediscovered picks are only rated tracks unplayed for 6+ months, never more than 10% of the queue
   4. When a share's pool is empty (e.g. no new arrivals in 30 days), the queue still reaches 40 with unrated vibe-fit picks
   5. The Suggestions debug surface shows each pick's source share and the current count per share
+
 **Plans**: TBD
 **Key Concerns**:
+
   - Refill hot path stays SQL-only — no LLM calls (Phase 7.1 cost architecture).
   - Variety rules (≤2/artist, 7-day artist cooldown, 30-day no-repeat, 14-day expiry) and Phase 10 filters apply across all shares, not just vibe-fit.
   - On-play refill usually adds 1 track — share targets must be computed against the queue's current composition (fill the most under-represented share), not per-refill batch.
@@ -88,7 +109,7 @@ Archives: [`v2.0-ROADMAP.md`](milestones/v2.0-ROADMAP.md), [`v2.0-REQUIREMENTS.m
 
 | Phase | Milestone | Plans | Status |
 |-------|-----------|-------|--------|
-| 10. Library Signals + Suggestion Filters | v2.1 | 0/TBD | Not started |
+| 10. Library Signals + Suggestion Filters | v2.1 | 0/3 | Not started |
 | 11. Share-Based Queue Mix | v2.1 | 0/TBD | Not started |
 
 Deferred: ENG-02 (played-but-not-rated nudge) — user chose to keep it out of v2.1.

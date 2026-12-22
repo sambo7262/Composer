@@ -2,13 +2,14 @@
 gsd_state_version: 1.0
 milestone: v2.1
 milestone_name: Suggestions Freshness
-status: planning
-last_updated: "2026-12-22T21:07:08.484Z"
-last_activity: 2026-12-22
+status: executing
+stopped_at: Phase 7 context gathered via /gsd-discuss-phase. Four gray areas resolved (refill cadence + bootstrap, shortlist composition, queue UI + dismiss interaction, skip-tracking calibration); 13 implementation decisions captured in `07-CONTEXT.md`. Researcher and planner can proceed without re-asking the user. The system-prompt-caching fix (Anthropic >2048-token minimum that bit Phase 6.2) is folded into Phase 7 D-07 as the shared longer preamble — load-bearing for SC4 ("`cache_read_input_tokens` accumulating").
+last_updated: "2026-12-22T21:23:12.255Z"
+last_activity: 2026-12-22 -- Phase 10 planning complete
 progress:
-  total_phases: 0
+  total_phases: 2
   completed_phases: 0
-  total_plans: 0
+  total_plans: 3
   completed_plans: 0
   percent: 0
 ---
@@ -26,8 +27,8 @@ See: .planning/PROJECT.md (updated 2026-05-08)
 
 Phase: Not started (defining requirements)
 Plan: —
-Status: Defining requirements
-Last activity: 2026-12-22 — Milestone v2.1 started
+Status: Ready to execute
+Last activity: 2026-12-22 -- Phase 10 planning complete
 
 ### v2.0 Phase Snapshot
 
