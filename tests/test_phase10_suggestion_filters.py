@@ -63,6 +63,23 @@ def no_plex(monkeypatch):
     )
 
 
+@pytest.fixture
+def no_special_share_pools(monkeypatch):
+    """Phase 11: empty the popular / rediscovery / new_arrival pools so a
+    pre-Phase-11 refill test sees only vibe-fit picks. Apply per test only
+    (never autouse) — rated anchors with NULL last_viewed_at are otherwise
+    legitimately picked as rediscovery. Shares are covered live in
+    tests/test_phase11_share_refill.py."""
+    from app.services import suggestions_service
+
+    for name in (
+        "_read_popular_unrated_pool_sync",
+        "_read_rediscovery_pool_sync",
+        "_read_new_arrival_pool_sync",
+    ):
+        monkeypatch.setattr(suggestions_service, name, lambda *a, **k: [])
+
+
 _now = lambda: datetime.now(timezone.utc).isoformat()  # noqa: E731
 
 
@@ -201,6 +218,9 @@ class TestRefillRatedSongFilter:
         assert result.picks_made == 1
 
     def test_rated_only_library_yields_zero_picks(self, db):
+        """Phase 11 note: at target=3 the rediscovery share rounds to 0
+        slots, so rated tracks stay out. Rediscovery of rated tracks is
+        covered in tests/test_phase11_share_refill.py."""
         from app.services.suggestions_service import refill_mirror_sql
 
         _managed(db)
@@ -335,6 +355,7 @@ class TestRefillSkipFilter:
 
 
 class TestRefillSecondPass:
+    @pytest.mark.usefixtures("no_special_share_pools")
     def test_empty_vibe_share_filled_from_other_vibe(self, db):
         from app.services.suggestions_service import refill_mirror_sql
 
@@ -386,6 +407,7 @@ class TestRefillSecondPass:
         assert len(_mirror_track_ids(db)) == 40
         assert set(_mirror_track_ids(db)) & b_ids
 
+    @pytest.mark.usefixtures("no_special_share_pools")
     def test_warns_when_pools_exhausted(self, db, caplog):
         from app.services.suggestions_service import refill_mirror_sql
 

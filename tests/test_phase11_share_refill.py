@@ -572,3 +572,91 @@ class TestVarietyAcrossShares:
         ids = {r[0] for r in _rows(db)}
         assert len(ids) == 40
         assert len(ids & big_ids) <= 2
+
+
+# ---------------------------------------------------------------------------
+# D-10: rediscovery rows survive rated-song eviction paths
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def removal_mocks(monkeypatch):
+    from app.services import suggestions_service
+
+    push = AsyncMock(return_value=0)
+    refill = AsyncMock(return_value=0)
+    monkeypatch.setattr(
+        suggestions_service, "_push_removals_to_suggestions_plex", push,
+    )
+    monkeypatch.setattr(suggestions_service, "maybe_schedule_refill", refill)
+    return push, refill
+
+
+def _mirror_ids(session):
+    return {r[0] for r in _rows(session)}
+
+
+class TestRediscoveryProtection:
+    def test_rating_hook_leaves_rediscovery_row(self, db, removal_mocks):
+        from app.services.suggestions_service import remove_rated_song_from_queue
+
+        push, refill = removal_mocks
+        fave = _track(db, "fave", "Old Fave", "Classic", user_rating=10.0,
+                      features=False, last_viewed_at=_iso(300))
+        _mirror(db, fave.id, source="rediscovery")
+
+        removed = _run_async(remove_rated_song_from_queue("fave"))
+
+        assert removed == 0
+        assert fave.id in _mirror_ids(db)
+        push.assert_not_awaited()
+        refill.assert_not_awaited()
+
+    def test_rating_hook_still_evicts_vibe_fit_sibling(self, db, removal_mocks):
+        from app.services.suggestions_service import remove_rated_song_from_queue
+
+        push, refill = removal_mocks
+        queued = _track(db, "q1", "Band", "Tune", album="Live", features=False)
+        _mirror(db, queued.id, source="vibe_fit")
+        _track(db, "r1", "Band", "Tune", album="Studio", user_rating=10.0,
+               features=False)
+
+        removed = _run_async(remove_rated_song_from_queue("r1"))
+
+        assert removed == 1
+        assert queued.id not in _mirror_ids(db)
+        push.assert_awaited_once()
+        refill.assert_awaited_once()
+
+    def test_rating_hook_evicts_legacy_null_source_row(self, db, removal_mocks):
+        from app.services.suggestions_service import remove_rated_song_from_queue
+
+        queued = _track(db, "q1", "Band", "Tune", album="Live", features=False)
+        _mirror(db, queued.id, source=None)
+        _track(db, "r1", "Band", "Tune", album="Studio", user_rating=10.0,
+               features=False)
+
+        assert _run_async(remove_rated_song_from_queue("r1")) == 1
+        assert queued.id not in _mirror_ids(db)
+
+    def test_one_shot_dedupe_skips_rediscovery_rows(self, db):
+        from app.services.suggestions_service import (
+            _delete_mirror_song_violations_sync,
+        )
+
+        fave = _track(db, "fave", "Old Fave", "Classic", user_rating=10.0,
+                      features=False, last_viewed_at=_iso(300))
+        _mirror(db, fave.id, position=0, source="rediscovery")
+        vf = _track(db, "vf", "Band", "Tune", album="Live", features=False)
+        _mirror(db, vf.id, position=1, source="vibe_fit")
+        _track(db, "r1", "Band", "Tune", album="Studio", user_rating=10.0,
+               features=False)
+
+        removed, rated_n, dup_n = _delete_mirror_song_violations_sync()
+
+        assert removed == ["vf"]
+        assert rated_n == 1
+        assert dup_n == 0
+        ids = _mirror_ids(db)
+        assert fave.id in ids
+        assert vf.id not in ids

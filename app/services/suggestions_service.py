@@ -2243,11 +2243,19 @@ def _read_song_key_for_rating_key_sync(
 
 def _read_mirror_rows_with_song_sync(session) -> list:
     """(sm.id, plex_rating_key, artist, title) for every mirror row, oldest
-    first by ``(added_at, id)``. Caller owns the session."""
+    first by ``(added_at, id)``. Caller owns the session.
+
+    Phase 11 (D-10): rediscovery rows are rated by design and are never
+    returned here, so neither the rating hook
+    (:func:`_delete_mirror_rows_for_song_sync`) nor the Phase 10 one-shot
+    song dedupe (:func:`_delete_mirror_song_violations_sync`) evicts them.
+    Legacy NULL-source rows are treated as unrated-sourced (still evicted).
+    """
     return session.execute(
         text(
             "SELECT sm.id, t.plex_rating_key, t.artist, t.title "
             "FROM suggestionsmirror sm JOIN track t ON t.id = sm.track_id "
+            "WHERE COALESCE(sm.source, '') != 'rediscovery' "
             "ORDER BY sm.added_at ASC, sm.id ASC"
         )
     ).all()
