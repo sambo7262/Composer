@@ -257,6 +257,7 @@ async def lifespan(app: FastAPI):
     from app.services.suggestions_service import (
         run_phase_07_suggestions_bootstrap,
         run_phase_08_3_trim_suggestions_mirror_to_target,
+        run_phase_10_suggestions_song_dedupe,
     )
     await run_phase_07_suggestions_bootstrap()
     # Phase 8 D-B4 + D-E2 + Pitfall 12 — discovery bootstrap. Stamps
@@ -286,6 +287,12 @@ async def lifespan(app: FastAPI):
     # state, and BEFORE event_bus so the first webhook of the new boot
     # sees a trimmed mirror with a positive maybe_schedule_refill deficit.
     await run_phase_08_3_trim_suggestions_mirror_to_target()
+    # Phase 10 SUGG-18 / D-11: one-shot cleanup of queued rows whose song is
+    # rated anywhere + duplicate song copies (keeps oldest). Gated by
+    # MigrationLog(phase_id='10-suggestions-song-dedupe'). Runs AFTER 8.3 so
+    # it sees the trimmed mirror, BEFORE the event bus so the first webhook
+    # sees a clean queue.
+    await run_phase_10_suggestions_song_dedupe()
     # Phase 5: queue → dispatcher → scheduler order is mandatory.
     get_event_bus()
     await start_dispatcher()

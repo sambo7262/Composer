@@ -226,6 +226,22 @@ async def handle_rating_changed(event: RatingChangedEvent) -> None:
             "Artist hard-negative recovery hook failed; rating update succeeded"
         )
 
+    # Phase 10 SUGG-17 / D-10 — evict every queued copy of the rated song
+    # (any album, incl. the rated track itself) from Suggestions, then refill.
+    # Best-effort; all Plex work lives in suggestions_service. Re-imported on
+    # every call so tests can monkeypatch via module attribute.
+    try:
+        if event.new_rating is not None and event.new_rating > 0:
+            from app.services import suggestions_service
+
+            await suggestions_service.remove_rated_song_from_queue(
+                event.plex_rating_key,
+            )
+    except Exception:
+        logger.exception(
+            "Suggestions rated-song cleanup hook failed; rating update succeeded"
+        )
+
 
 async def handle_track_played(event: TrackPlayedEvent) -> None:
     """RATE-04 (Phase 5): increment Track.view_count + update Track.last_viewed_at.

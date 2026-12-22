@@ -356,3 +356,86 @@ class TestPhase10SongDedupeMigration:
         plex.assert_not_awaited()
         row = _migration_row(db)
         assert row is not None and row.completed_at is not None
+
+
+# ---------------------------------------------------------------------------
+# SUGG-17 — rating hook wiring (event_handlers.handle_rating_changed)
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def isolate_rating_hooks(monkeypatch):
+    """Silence the other rating hooks so only the Phase 10 hook is exercised;
+    returns the monkeypatched remove_rated_song_from_queue mock."""
+    from app.services import suggestions_service
+
+    monkeypatch.setattr("app.services.vibe_service.slot_track", AsyncMock())
+    monkeypatch.setattr("app.services.vibe_service.unslot_track", AsyncMock())
+    monkeypatch.setattr(
+        "app.services.taste_profile_service.maybe_recompute_after_rating_change",
+        AsyncMock(),
+    )
+    monkeypatch.setattr(
+        suggestions_service, "handle_artist_rating_recovery", AsyncMock(),
+    )
+    remove = AsyncMock(return_value=0)
+    monkeypatch.setattr(
+        suggestions_service, "remove_rated_song_from_queue", remove,
+    )
+    return remove
+
+
+def _rating_event(rk: str, rating):
+    from app.models.events import RatingChangedEvent
+
+    return RatingChangedEvent(
+        plex_rating_key=rk, new_rating=rating, source="webhook",
+        received_at=datetime.now(timezone.utc).isoformat(),
+    )
+
+
+class TestRatingHookWiring:
+    def test_positive_rating_calls_remove_once(self, db, isolate_rating_hooks):
+        from app.services.event_handlers import handle_rating_changed
+
+        _track(db, "rk-1", "A", "T")
+        _run_async(handle_rating_changed(_rating_event("rk-1", 10.0)))
+        isolate_rating_hooks.assert_awaited_once_with("rk-1")
+
+    @pytest.mark.parametrize("rating", [0, None])
+    def test_cleared_rating_does_not_call_remove(
+        self, db, isolate_rating_hooks, rating,
+    ):
+        from app.services.event_handlers import handle_rating_changed
+
+        _track(db, "rk-1", "A", "T")
+        _run_async(handle_rating_changed(_rating_event("rk-1", rating)))
+        isolate_rating_hooks.assert_not_awaited()
+
+    def test_hook_failure_does_not_break_rating_update(
+        self, db, isolate_rating_hooks,
+    ):
+        from app.models.track import Track
+        from app.services.event_handlers import handle_rating_changed
+
+        isolate_rating_hooks.side_effect = RuntimeError("boom")
+        _track(db, "rk-1", "A", "T")
+
+        _run_async(handle_rating_changed(_rating_event("rk-1", 10.0)))
+
+        db.expire_all()
+        t = db.exec(select(Track).where(Track.plex_rating_key == "rk-1")).one()
+        assert t.user_rating == 10.0
+
+
+# ---------------------------------------------------------------------------
+# SUGG-18 — lifespan ordering in app/main.py
+# ---------------------------------------------------------------------------
+
+
+def test_main_lifespan_runs_dedupe_after_8_3_before_event_bus():
+    src = (Path(__file__).resolve().parents[1] / "app" / "main.py").read_text()
+    i_83 = src.index("await run_phase_08_3_trim_suggestions_mirror_to_target()")
+    i_10 = src.index("await run_phase_10_suggestions_song_dedupe()")
+    i_bus = src.index("get_event_bus()\n", i_83)
+    assert i_83 < i_10 < i_bus
