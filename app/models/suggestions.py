@@ -35,6 +35,8 @@ class SuggestionsMirror(SQLModel, table=True):
       - vibe_id: optional FK to Vibe.id — which vibe this suggestion
         landed under (Plan 02 fills).
       - score: distance-to-centroid at slot-in time (Plan 02 fills).
+      - source: Phase 11 share tag — vibe_fit, popular, rediscovery,
+        new_arrival, discovery. NULL on legacy rows means vibe_fit.
     """
 
     id: Optional[int] = Field(default=None, primary_key=True)
@@ -46,6 +48,7 @@ class SuggestionsMirror(SQLModel, table=True):
         default=None, foreign_key="vibe.id", index=True
     )
     score: Optional[float] = None
+    source: Optional[str] = None
 
 
 class SuggestionHistory(SQLModel, table=True):

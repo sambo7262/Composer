@@ -221,6 +221,22 @@ def _migrate_add_columns(engine) -> None:
         # it with the field from the model definition once Plan 01 lands.
         pass
 
+    # Phase 11 D-01 — additive SuggestionsMirror.source column (share tag).
+    # No DEFAULT: NULL marks legacy rows and is treated as vibe_fit.
+    try:
+        cursor.execute("PRAGMA table_info(suggestionsmirror)")
+        mirror_cols = {row[1] for row in cursor.fetchall()}
+        if mirror_cols and "source" not in mirror_cols:
+            cursor.execute(
+                "ALTER TABLE suggestionsmirror ADD COLUMN source TEXT"
+            )
+            logging.getLogger(__name__).info(
+                "Phase 11 migration: added suggestionsmirror.source column"
+            )
+    except sqlite3.OperationalError:
+        # Table doesn't exist yet; create_all materialises it with source.
+        pass
+
     # Phase 6 Plan 04 (D-36) — ix_slotinlog_timestamp for the
     # "Last 20 slot-in decisions" diagnostic feed (ORDER BY timestamp DESC LIMIT 20).
     # SQLModel ships a column-level index=True via the model definition; this

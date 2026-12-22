@@ -1060,6 +1060,7 @@ def _read_top_n_unrated_for_vibe_sync(
                     np.sqrt(max(0.0, float(r[4] or 0.0)))
                 ),
                 "vibe_id": vibe_id,
+                "source": "vibe_fit",
             }
             for r in rows
         ]
@@ -1221,6 +1222,11 @@ def _write_sql_refill_results_sync(
     ("Closest match for {vibe_name} (distance {d:.3f})") since there is
     no LLM to author one. Plan 02's discovery picks will overwrite this
     field with an LLM-authored rationale when applicable.
+
+    Phase 11 (D-02): each pick's ``source`` key (share tag) is persisted
+    to ``suggestionsmirror.source`` (default ``vibe_fit``). Share picks
+    may carry their own ``rationale``; ``vibe_id`` / ``distance`` may be
+    absent (NULL).
     """
     from app.models.suggestions import (
         RefillTriggerLog, SuggestionHistory,
@@ -1256,18 +1262,25 @@ def _write_sql_refill_results_sync(
         next_pos = int((max_pos[0] if max_pos else -1) or -1) + 1
 
         for pick in picks:
-            vname = vibe_names.get(pick["vibe_id"], "vibe")
-            rationale = (
-                f"Closest match for {vname} "
-                f"(distance {pick['distance']:.3f})"
-            )
+            vibe_id = pick.get("vibe_id")
+            distance = pick.get("distance")
+            rationale = pick.get("rationale")
+            if not rationale:
+                vname = vibe_names.get(vibe_id, "vibe")
+                if distance is not None:
+                    rationale = (
+                        f"Closest match for {vname} "
+                        f"(distance {distance:.3f})"
+                    )
+                else:
+                    rationale = f"Closest match for {vname}"
             session.execute(
                 text(
                     """
                     INSERT OR IGNORE INTO suggestionsmirror
                         (track_id, position, added_at, rationale,
-                         vibe_id, score)
-                    VALUES (:tid, :pos, :added, :rat, :vid, :score)
+                         vibe_id, score, source)
+                    VALUES (:tid, :pos, :added, :rat, :vid, :score, :src)
                     """
                 ),
                 {
@@ -1275,8 +1288,9 @@ def _write_sql_refill_results_sync(
                     "pos": next_pos,
                     "added": now_iso,
                     "rat": rationale,
-                    "vid": pick["vibe_id"],
-                    "score": pick["distance"],
+                    "vid": vibe_id,
+                    "score": distance,
+                    "src": pick.get("source") or "vibe_fit",
                 },
             )
             next_pos += 1

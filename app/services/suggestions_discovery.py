@@ -667,8 +667,9 @@ def _write_discovery_picks_sync(
                     """
                     INSERT OR IGNORE INTO suggestionsmirror
                         (track_id, position, added_at, rationale,
-                         vibe_id, score)
-                    VALUES (:tid, :pos, :added, :rat, NULL, NULL)
+                         vibe_id, score, source)
+                    VALUES (:tid, :pos, :added, :rat, NULL, NULL,
+                            'discovery')
                     """
                 ),
                 {
