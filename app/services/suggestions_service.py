@@ -110,6 +110,24 @@ SUGGESTIONS_ARTIST_COOLDOWN_DAYS = 7  # prefer artists not surfaced this week
 SUGGESTIONS_MAX_PER_ARTIST = 2       # cap per artist across the whole queue
 SUGGESTIONS_MAX_AGE_DAYS = 14        # weekly tick expires unplayed picks this old
 
+# Phase 11 (SUGG-21..24) — share-based queue mix. Each special share targets
+# round(share * SUGGESTIONS_TARGET_SIZE) slots; vibe_fit is the remainder.
+SUGGESTIONS_SHARE_POPULAR = 0.20
+SUGGESTIONS_SHARE_REDISCOVERY = 0.10  # hard ceiling — user: "cap at 10%"
+SUGGESTIONS_SHARE_NEW_ARRIVAL = 0.10
+SUGGESTIONS_POPULAR_MAX_RANK = 3       # each artist's top-3 best-known songs
+SUGGESTIONS_REDISCOVERY_MIN_DAYS = 180  # rated + unplayed for 6+ months
+SUGGESTIONS_REDISCOVERY_SAMPLE = 100   # oldest-played sample for variety
+SUGGESTIONS_NEW_ARRIVAL_DAYS = 30
+SUGGESTIONS_SHARE_POOL_LIMIT = 400
+SHARE_SOURCES = ("vibe_fit", "popular", "rediscovery", "new_arrival")
+SPECIAL_SHARE_PRIORITY = ("popular", "new_arrival", "rediscovery")  # D-04 ties
+_SPECIAL_SHARE_FRACTIONS = {
+    "popular": SUGGESTIONS_SHARE_POPULAR,
+    "rediscovery": SUGGESTIONS_SHARE_REDISCOVERY,
+    "new_arrival": SUGGESTIONS_SHARE_NEW_ARRIVAL,
+}
+
 
 @dataclass
 class SuggestionsServiceStatus:
@@ -1064,6 +1082,254 @@ def _read_top_n_unrated_for_vibe_sync(
             }
             for r in rows
         ]
+
+
+# ---------------------------------------------------------------------------
+# Phase 11 — share-based queue mix: pure helpers + pool readers
+# ---------------------------------------------------------------------------
+
+
+def normalize_source(source: Optional[str]) -> str:
+    """D-01/D-02: fold a mirror ``source`` into one of :data:`SHARE_SOURCES`.
+    NULL (legacy rows), ``discovery`` and unknown values count as vibe_fit.
+    """
+    if source in _SPECIAL_SHARE_FRACTIONS:
+        return source  # type: ignore[return-value]
+    return "vibe_fit"
+
+
+def share_targets(target: int = SUGGESTIONS_TARGET_SIZE) -> Dict[str, int]:
+    """D-03: per-share slot targets. Specials get ``round(share * target)``;
+    vibe_fit takes the remainder so the values always sum to ``target``.
+    """
+    specials = {
+        name: int(round(frac * target))
+        for name, frac in _SPECIAL_SHARE_FRACTIONS.items()
+    }
+    out = {"vibe_fit": target - sum(specials.values())}
+    out.update(specials)
+    return {name: out[name] for name in SHARE_SOURCES}
+
+
+def allocate_share_slots(
+    deficit: int,
+    current_counts: Dict[str, int],
+    target: int = SUGGESTIONS_TARGET_SIZE,
+) -> Dict[str, int]:
+    """D-04: split a refill ``deficit`` across shares against the queue's
+    CURRENT composition. Special shares are filled up to (never above)
+    their remaining want, largest want first (ties broken by
+    :data:`SPECIAL_SHARE_PRIORITY`); the rest goes to vibe_fit.
+    """
+    remaining = max(0, int(deficit))
+    targets = share_targets(target)
+    wants = {
+        name: max(0, targets[name] - int(current_counts.get(name, 0) or 0))
+        for name in SPECIAL_SHARE_PRIORITY
+    }
+    order = sorted(
+        SPECIAL_SHARE_PRIORITY,
+        key=lambda n: (-wants[n], SPECIAL_SHARE_PRIORITY.index(n)),
+    )
+    alloc = {name: 0 for name in SHARE_SOURCES}
+    for name in order:
+        give = min(wants[name], remaining)
+        alloc[name] = give
+        remaining -= give
+    alloc["vibe_fit"] = remaining
+    return alloc
+
+
+def _read_mirror_source_counts_sync() -> Dict[str, int]:
+    """Current queue composition per share (NULL / discovery → vibe_fit)."""
+    counts = {name: 0 for name in SHARE_SOURCES}
+    with Session(get_engine()) as session:
+        rows = session.execute(
+            text(
+                "SELECT source, COUNT(*) FROM suggestionsmirror "
+                "GROUP BY source"
+            )
+        ).all()
+    for source, n in rows:
+        counts[normalize_source(source)] += int(n or 0)
+    return counts
+
+
+# Shared candidate exclusions for every share pool (alias ``t``). Module
+# constant — never built from track data (T-11-01); all values are bound.
+_SHARE_POOL_EXCLUSIONS_SQL = """
+                  AND t.id NOT IN (
+                      SELECT track_id FROM suggestionsmirror
+                  )
+                  AND t.id NOT IN (
+                      SELECT track_id FROM negativesignal
+                      WHERE signal_type = 'hard_track'
+                        AND track_id IS NOT NULL
+                  )
+                  AND t.artist NOT IN (
+                      SELECT artist FROM negativesignal
+                      WHERE signal_type = 'hard_artist'
+                        AND recovery_pending = 1
+                        AND artist IS NOT NULL
+                  )
+                  AND t.id NOT IN (
+                      SELECT track_id FROM suggestionhistory
+                      WHERE surfaced_at >= :repeat_cutoff
+                  )
+"""
+
+# Phase 10 SUGG-19 / D-12 skip rule (bound to :skip_min).
+_SKIP_HEAVY_EXCLUSION_SQL = """
+                  AND NOT (
+                      t.skip_count IS NOT NULL
+                      AND t.skip_count >= :skip_min
+                      AND t.skip_count >= COALESCE(t.view_count, 0)
+                  )
+"""
+
+
+def _cutoff_iso(days: int) -> str:
+    return (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
+
+
+def _date_part(value: Optional[str]) -> Optional[str]:
+    if not value:
+        return None
+    return str(value)[:10]
+
+
+def _share_pick(row, source: str, rationale: str) -> dict:
+    return {
+        "track_id": int(row[0]),
+        "plex_rating_key": row[1],
+        "title": row[2],
+        "artist": row[3],
+        "distance": None,
+        "vibe_id": None,
+        "source": source,
+        "rationale": rationale,
+    }
+
+
+def _read_popular_unrated_pool_sync(
+    n: int = SUGGESTIONS_SHARE_POOL_LIMIT,
+) -> List[dict]:
+    """D-06 popular-unrated pool: unrated, not skip-heavy tracks ranked
+    1..SUGGESTIONS_POPULAR_MAX_RANK within their own artist (Phase 10
+    ``artist_popularity_rank``), rank 1 first. Never global rating_count
+    ordering ("or it'll all be Coldplay"). No audio-feature requirement.
+    """
+    with Session(get_engine()) as session:
+        rows = session.execute(
+            text(
+                """
+                SELECT t.id, t.plex_rating_key, t.title, t.artist,
+                       t.artist_popularity_rank
+                FROM track t
+                WHERE (t.user_rating IS NULL OR t.user_rating = 0)
+                  AND t.artist_popularity_rank IS NOT NULL
+                  AND t.artist_popularity_rank <= :max_rank
+                """
+                + _SKIP_HEAVY_EXCLUSION_SQL
+                + _SHARE_POOL_EXCLUSIONS_SQL
+                + """
+                ORDER BY t.artist_popularity_rank ASC, RANDOM()
+                LIMIT :n
+                """
+            ),
+            {
+                "max_rank": SUGGESTIONS_POPULAR_MAX_RANK,
+                "skip_min": SUGGESTIONS_SKIP_MIN,
+                "repeat_cutoff": _cutoff_iso(SUGGESTIONS_TRACK_REPEAT_DAYS),
+                "n": n,
+            },
+        ).all()
+    return [
+        _share_pick(
+            r, "popular",
+            f"Popular unrated: #{int(r[4])} for {r[3] or 'this artist'}",
+        )
+        for r in rows
+    ]
+
+
+def _read_rediscovery_pool_sync(
+    n: int = SUGGESTIONS_REDISCOVERY_SAMPLE,
+) -> List[dict]:
+    """D-07 rediscovery pool: rated tracks (``user_rating > 0``) not played
+    in SUGGESTIONS_REDISCOVERY_MIN_DAYS+ days (or never played),
+    least-recently-played first with NULL last. No skip filter (rated
+    tracks are wanted); no audio-feature requirement.
+    """
+    with Session(get_engine()) as session:
+        rows = session.execute(
+            text(
+                """
+                SELECT t.id, t.plex_rating_key, t.title, t.artist,
+                       t.last_viewed_at
+                FROM track t
+                WHERE t.user_rating > 0
+                  AND (t.last_viewed_at IS NULL
+                       OR t.last_viewed_at < :played_cutoff)
+                """
+                + _SHARE_POOL_EXCLUSIONS_SQL
+                + """
+                ORDER BY (t.last_viewed_at IS NULL) ASC,
+                         t.last_viewed_at ASC
+                LIMIT :n
+                """
+            ),
+            {
+                "played_cutoff": _cutoff_iso(SUGGESTIONS_REDISCOVERY_MIN_DAYS),
+                "repeat_cutoff": _cutoff_iso(SUGGESTIONS_TRACK_REPEAT_DAYS),
+                "n": n,
+            },
+        ).all()
+    return [
+        _share_pick(
+            r, "rediscovery",
+            f"Rediscovered favorite (last played {_date_part(r[4]) or 'never'})",
+        )
+        for r in rows
+    ]
+
+
+def _read_new_arrival_pool_sync(
+    n: int = SUGGESTIONS_SHARE_POOL_LIMIT,
+) -> List[dict]:
+    """D-08 new-arrival pool: unrated, not skip-heavy tracks added in the
+    last SUGGESTIONS_NEW_ARRIVAL_DAYS days, newest first. No audio-feature
+    requirement (new arrivals may not be analyzed yet).
+    """
+    with Session(get_engine()) as session:
+        rows = session.execute(
+            text(
+                """
+                SELECT t.id, t.plex_rating_key, t.title, t.artist,
+                       t.added_at
+                FROM track t
+                WHERE (t.user_rating IS NULL OR t.user_rating = 0)
+                  AND t.added_at IS NOT NULL
+                  AND t.added_at >= :added_cutoff
+                """
+                + _SKIP_HEAVY_EXCLUSION_SQL
+                + _SHARE_POOL_EXCLUSIONS_SQL
+                + """
+                ORDER BY t.added_at DESC
+                LIMIT :n
+                """
+            ),
+            {
+                "added_cutoff": _cutoff_iso(SUGGESTIONS_NEW_ARRIVAL_DAYS),
+                "skip_min": SUGGESTIONS_SKIP_MIN,
+                "repeat_cutoff": _cutoff_iso(SUGGESTIONS_TRACK_REPEAT_DAYS),
+                "n": n,
+            },
+        ).all()
+    return [
+        _share_pick(r, "new_arrival", f"New arrival (added {_date_part(r[4])})")
+        for r in rows
+    ]
 
 
 def _count_skip_excluded_tracks_sync() -> int:
