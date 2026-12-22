@@ -30,11 +30,11 @@
 ### Queue Size & Mix
 
 - [x] **SUGG-20**: Suggestions queue target size is 40 (up from 30); refill, eviction cap, weekly prune, and weekly discovery pick count all follow the new target.
-- [ ] **SUGG-21**: Refill fills the queue by set shares of the target: 60% unrated vibe-fit, 20% popular-unrated, 10% rediscovered favorites, 10% recently added.
-- [ ] **SUGG-22**: Popular-unrated picks come from unrated tracks ranked near the top of their own artist (per SYNC-07), sampled with weight toward higher within-artist rank.
-- [ ] **SUGG-23**: Rediscovered-favorite picks are rated tracks not played in 6+ months (by `last_viewed_at`), least-recently-played first; this share is capped at 10%.
-- [ ] **SUGG-24**: Recently-added picks are unrated tracks added to the library in the last 30 days (by `added_at`), so new Lidarr arrivals reach the queue.
-- [ ] **SUGG-25**: Any share that can't fill its slots (not enough eligible tracks) hands the remainder to unrated vibe-fit, so the queue always reaches target when the library allows.
+- [x] **SUGG-21**: Refill fills the queue by set shares of the target: 60% unrated vibe-fit, 20% popular-unrated, 10% rediscovered favorites, 10% recently added.
+- [x] **SUGG-22**: Popular-unrated picks come from unrated tracks ranked near the top of their own artist (per SYNC-07), sampled with weight toward higher within-artist rank.
+- [x] **SUGG-23**: Rediscovered-favorite picks are rated tracks not played in 6+ months (by `last_viewed_at`), least-recently-played first; this share is capped at 10%.
+- [x] **SUGG-24**: Recently-added picks are unrated tracks added to the library in the last 30 days (by `added_at`), so new Lidarr arrivals reach the queue.
+- [x] **SUGG-25**: Any share that can't fill its slots (not enough eligible tracks) hands the remainder to unrated vibe-fit, so the queue always reaches target when the library allows.
 
 ### Observability
 
@@ -68,11 +68,11 @@
 | SUGG-18 | Phase 10 | Complete |
 | SUGG-19 | Phase 10 | Complete |
 | SUGG-20 | Phase 10 | Complete |
-| SUGG-21 | Phase 11 | Pending |
-| SUGG-22 | Phase 11 | Pending |
-| SUGG-23 | Phase 11 | Pending |
-| SUGG-24 | Phase 11 | Pending |
-| SUGG-25 | Phase 11 | Pending |
+| SUGG-21 | Phase 11 | Complete |
+| SUGG-22 | Phase 11 | Complete |
+| SUGG-23 | Phase 11 | Complete |
+| SUGG-24 | Phase 11 | Complete |
+| SUGG-25 | Phase 11 | Complete |
 | DEBUG-06 | Phase 11 | Pending |
 
 **Coverage:** 15/15 requirements mapped ✓
