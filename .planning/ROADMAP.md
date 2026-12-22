@@ -100,7 +100,7 @@ Plans:
 Plans:
 **Wave 1**
 
-- [ ] 11-01-PLAN.md — SuggestionsMirror.source column + migration + tagged write sites; share constants, pure allocate_share_slots, popular/rediscovery/new-arrival pool readers (SUGG-21..24, DEBUG-06)
+- [x] 11-01-PLAN.md — SuggestionsMirror.source column + migration + tagged write sites; share constants, pure allocate_share_slots, popular/rediscovery/new-arrival pool readers (SUGG-21..24, DEBUG-06)
 
 **Wave 2** *(blocked on Wave 1 completion)*
 
@@ -120,6 +120,6 @@ Plans:
 | Phase | Milestone | Plans | Status |
 |-------|-----------|-------|--------|
 | 10. Library Signals + Suggestion Filters | 3/3 | Complete   | 2026-12-22 |
-| 11. Share-Based Queue Mix | v2.1 | 0/3 | Planned |
+| 11. Share-Based Queue Mix | 1/3 | In Progress|  |
 
 Deferred: ENG-02 (played-but-not-rated nudge) — user chose to keep it out of v2.1.

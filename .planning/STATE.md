@@ -4,13 +4,13 @@ milestone: v2.1
 milestone_name: Suggestions Freshness
 status: executing
 stopped_at: Phase 7 context gathered via /gsd-discuss-phase. Four gray areas resolved (refill cadence + bootstrap, shortlist composition, queue UI + dismiss interaction, skip-tracking calibration); 13 implementation decisions captured in `07-CONTEXT.md`. Researcher and planner can proceed without re-asking the user. The system-prompt-caching fix (Anthropic >2048-token minimum that bit Phase 6.2) is folded into Phase 7 D-07 as the shared longer preamble — load-bearing for SC4 ("`cache_read_input_tokens` accumulating").
-last_updated: "2026-12-22T22:46:16.411Z"
-last_activity: 2026-12-22 -- Phase 11 planning complete
+last_updated: "2026-12-22T22:56:14.493Z"
+last_activity: 2026-12-22
 progress:
   total_phases: 2
   completed_phases: 1
   total_plans: 6
-  completed_plans: 3
+  completed_plans: 4
   percent: 50
 ---
 
@@ -21,14 +21,14 @@ progress:
 See: .planning/PROJECT.md (updated 2026-05-08)
 
 **Core value:** Your Plex stars are the truth. Composer turns them into living vibe playlists and a steady stream of personalized discoveries — without you having to describe a vibe each time.
-**Current focus:** Phase 10 — Library Signals + Suggestion Filters
+**Current focus:** Phase 11 — Share-Based Queue Mix
 
 ## Current Position
 
-Phase: 10 (Library Signals + Suggestion Filters) — EXECUTING
-Plan: 3 of 3
+Phase: 11 (Share-Based Queue Mix) — EXECUTING
+Plan: 2 of 3
 Status: Ready to execute
-Last activity: 2026-12-22 -- Phase 11 planning complete
+Last activity: 2026-12-22
 
 ### v2.0 Phase Snapshot
 
@@ -85,6 +85,7 @@ Last activity: 2026-12-22 -- Phase 11 planning complete
 | Phase 10 P01 | 20min | 2 tasks | 5 files |
 | Phase 10 P02 | 25min | 3 tasks | 9 files |
 | Phase 10 P03 | 15min | 2 tasks | 4 files |
+| Phase 11 P01 | 20min | 2 tasks | 5 files |
 
 ## Accumulated Context
 
@@ -168,6 +169,8 @@ Recent decisions affecting current work:
 - [Phase 10]: 10-02: song_key lives in app/services/song_key.py (no service imports); vibe_service + Suggestions share it
 - [Phase 10]: 10-02: 260517-vyq rated refill fallback removed; bounded second pass over cached vibe pools fills empty-vibe shares
 - [Phase 10]: 10-03: rated-song eviction and Phase 10 dedupe migration share one never-raising Plex helper _push_removals_to_suggestions_plex
+- [Phase 11]: mirror source NULL/discovery/unknown normalize to vibe_fit; specials are popular/rediscovery/new_arrival
+- [Phase 11]: share pools return vibe_id/distance None with own rationale; pool exclusions in one SQL fragment
 
 ### Pending Todos
 
@@ -208,7 +211,7 @@ Recent decisions affecting current work:
 
 ## Session Continuity
 
-Last session: 2026-12-22T21:51:58.277Z
+Last session: 2026-12-22T22:56:06.658Z
 Stopped at: Phase 7 context gathered via /gsd-discuss-phase. Four gray areas resolved (refill cadence + bootstrap, shortlist composition, queue UI + dismiss interaction, skip-tracking calibration); 13 implementation decisions captured in `07-CONTEXT.md`. Researcher and planner can proceed without re-asking the user. The system-prompt-caching fix (Anthropic >2048-token minimum that bit Phase 6.2) is folded into Phase 7 D-07 as the shared longer preamble — load-bearing for SC4 ("`cache_read_input_tokens` accumulating").
 Resume file: None
 Next actions:
