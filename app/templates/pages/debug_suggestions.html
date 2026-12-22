@@ -20,7 +20,14 @@ last_tripped_reason: {{ breaker.last_tripped_reason or '—' }}</pre>
 
     <section>
       <h2 class="text-[15px] font-semibold text-text-primary mb-2">
-        Current queue ({{ queue|length }} / 30)
+        Queue mix
+      </h2>
+      <pre class="bg-surface-elevated rounded p-3 text-[12px] font-mono whitespace-pre-wrap">{% for m in queue_mix %}{{ m.name }} {{ m.count }}/{{ m.target }}{% if not loop.last %} · {% endif %}{% endfor %}</pre>
+    </section>
+
+    <section>
+      <h2 class="text-[15px] font-semibold text-text-primary mb-2">
+        Current queue ({{ queue|length }} / {{ target }})
       </h2>
       {% if queue|length == 0 %}
         <p class="text-text-secondary text-[14px]">Empty.</p>
@@ -31,6 +38,7 @@ last_tripped_reason: {{ breaker.last_tripped_reason or '—' }}</pre>
               <code class="text-text-primary">{{ s.row.position }}.
                 {{ s.track.title | e }} — {{ s.track.artist | e }}</code>
               <div class="text-[12px] text-text-secondary mt-1">
+                source: {{ s.source_label | e }} ·
                 vibe: {{ (s.vibe.name | e) if s.vibe else 'none' }} ·
                 score: {{ "%.3f"|format(s.row.score or 0.0) }} ·
                 added: {{ s.row.added_at | local_time }}

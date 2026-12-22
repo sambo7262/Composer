@@ -72,7 +72,8 @@ def _seed_track(session, *, plex_rating_key="rk-1", title="T1", artist="A1"):
     return t
 
 
-def _seed_mirror(session, *, track_id, position, rationale=None, score=None):
+def _seed_mirror(session, *, track_id, position, rationale=None, score=None,
+                 source=None):
     from app.models.suggestions import SuggestionsMirror
     row = SuggestionsMirror(
         track_id=track_id,
@@ -80,6 +81,7 @@ def _seed_mirror(session, *, track_id, position, rationale=None, score=None):
         added_at=datetime.now(timezone.utc).isoformat(),
         rationale=rationale,
         score=score,
+        source=source,
     )
     session.add(row)
     session.commit()
@@ -275,6 +277,82 @@ class TestDebugSuggestions:
         resp = client_full.get("/debug/suggestions")
         body = resp.text
         assert "<pre" in body or "<code" in body
+
+
+# ---------------------------------------------------------------------------
+# Queue mix (DEBUG-06 / Phase 11 D-12)
+# ---------------------------------------------------------------------------
+
+
+_MIX_SOURCES = [
+    "popular", "popular", "rediscovery", "new_arrival",
+    "discovery", None, "vibe_fit",
+]
+
+
+class TestDebugSuggestionsQueueMix:
+    def _seed_mixed(self, test_engine):
+        with Session(test_engine) as s:
+            for i, src in enumerate(_MIX_SOURCES):
+                t = _seed_track(
+                    s, plex_rating_key="rk-mix-%d" % i,
+                    title="Mix%d" % i, artist="Art%d" % i,
+                )
+                _seed_mirror(s, track_id=t.id, position=i, source=src)
+
+    def test_mix_counts_vs_targets(self, client_full, test_engine):
+        self._seed_mixed(test_engine)
+        resp = client_full.get("/debug/suggestions")
+        assert resp.status_code == 200
+        body = resp.text
+        assert "Queue mix" in body
+        # discovery + NULL + vibe_fit -> vibe_fit 3
+        assert "vibe_fit 3/24" in body
+        assert "popular 2/8" in body
+        assert "rediscovery 1/4" in body
+        assert "new_arrival 1/4" in body
+
+    def test_mix_in_share_sources_order(self, client_full, test_engine):
+        self._seed_mixed(test_engine)
+        body = client_full.get("/debug/suggestions").text
+        i_v = body.index("vibe_fit 3/24")
+        i_p = body.index("popular 2/8")
+        i_r = body.index("rediscovery 1/4")
+        i_n = body.index("new_arrival 1/4")
+        assert i_v < i_p < i_r < i_n
+
+    def test_per_row_source_labels(self, client_full, test_engine):
+        self._seed_mixed(test_engine)
+        body = client_full.get("/debug/suggestions").text
+        assert body.count("source: popular") == 2
+        assert "source: rediscovery" in body
+        assert "source: new_arrival" in body
+        # Raw "discovery" stays visible rather than being normalized.
+        assert "source: discovery" in body
+        assert "source: vibe_fit (legacy)" in body
+        assert "source: vibe_fit ·" in body
+
+    def test_empty_mirror_renders_zero_mix(self, client_full):
+        body = client_full.get("/debug/suggestions").text
+        assert "vibe_fit 0/24" in body
+        assert "popular 0/8" in body
+        assert "rediscovery 0/4" in body
+        assert "new_arrival 0/4" in body
+
+    def test_heading_shows_real_target(self, client_full, test_engine):
+        self._seed_mixed(test_engine)
+        body = client_full.get("/debug/suggestions").text
+        assert "/ 40)" in body
+        assert "/ 30)" not in body
+
+    def test_template_has_no_hardcoded_30(self):
+        from pathlib import Path
+        tpl = (
+            Path(__file__).resolve().parent.parent
+            / "app" / "templates" / "pages" / "debug_suggestions.html"
+        ).read_text()
+        assert "/ 30)" not in tpl
+        assert "<script" not in tpl
 
 
 # ---------------------------------------------------------------------------

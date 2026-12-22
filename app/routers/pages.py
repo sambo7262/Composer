@@ -377,10 +377,14 @@ async def read_debug_suggestions(
 
     Sections (in render order):
       1. Cost breaker state (in-process singleton from llm_cost_breaker).
-      2. Current SuggestionsMirror queue (track + vibe + score + rationale).
-      3. Last 20 RefillTriggerLog rows (DESC triggered_at).
-      4. Last 20 LLMUsage rows where purpose LIKE 'suggestions_%'.
-      5. Last 20 NegativeSignal rows (DESC created_at).
+      2. Queue mix (DEBUG-06 / Phase 11 D-12): per-share count vs target
+         (vibe_fit / popular / rediscovery / new_arrival). NULL-source
+         legacy rows and weekly 'discovery' rows count toward vibe_fit.
+      3. Current SuggestionsMirror queue (track + vibe + score + rationale
+         + source share).
+      4. Last 20 RefillTriggerLog rows (DESC triggered_at).
+      5. Last 20 LLMUsage rows where purpose LIKE 'suggestions_%'.
+      6. Last 20 NegativeSignal rows (DESC created_at).
 
     Plain HTML; copy-friendly via <pre> + <code> + <table> blocks
     (DEBUG-05 invariant). T-07-03-01..03 — every Track / Vibe / artist
@@ -391,6 +395,9 @@ async def read_debug_suggestions(
     )
     from app.models.llm_usage import LLMUsage
     from app.services.llm_cost_breaker import get_state as breaker_state
+    from app.services.suggestions_service import (
+        SHARE_SOURCES, SUGGESTIONS_TARGET_SIZE, normalize_source, share_targets,
+    )
 
     templates = get_templates()
 
@@ -408,7 +415,26 @@ async def read_debug_suggestions(
                 select(Vibe).where(Vibe.id == r.vibe_id)
             ).first()
         if track is not None:
-            queue.append({"row": r, "track": track, "vibe": vibe})
+            # Phase 11 D-12: raw source kept visible ("discovery" stays
+            # "discovery"); NULL legacy rows are labeled as vibe_fit.
+            source_label = r.source if r.source else "vibe_fit (legacy)"
+            queue.append({
+                "row": r, "track": track, "vibe": vibe,
+                "source_label": source_label,
+            })
+
+    # 1b. Queue mix (DEBUG-06) — count vs target per share, SHARE_SOURCES
+    #     order. Counted over every mirror row (not only rows whose track
+    #     still resolves) so the mix matches what the refill allocator sees.
+    mix_counts: dict = {}
+    for r in rows:
+        key = normalize_source(r.source)
+        mix_counts[key] = mix_counts.get(key, 0) + 1
+    targets = share_targets()
+    queue_mix = [
+        {"name": s, "count": mix_counts.get(s, 0), "target": targets[s]}
+        for s in SHARE_SOURCES
+    ]
 
     # 2. Last 20 refill triggers — DESC by triggered_at.
     refill_log = session.exec(
@@ -445,6 +471,8 @@ async def read_debug_suggestions(
         {
             "active_page": "settings",
             "queue": queue,
+            "queue_mix": queue_mix,
+            "target": SUGGESTIONS_TARGET_SIZE,
             "refill_log": refill_log,
             "llm_calls": llm_calls,
             "negative_signals": negative_signals,
