@@ -6,7 +6,7 @@ import logging
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from enum import Enum
-from typing import Optional
+from typing import Dict, Optional
 
 from sqlmodel import Session, select
 
@@ -124,6 +124,79 @@ def _update_sync_state_sync(total_tracks: int) -> None:
         session.commit()
 
 
+def _composer_artist_key(artist: Optional[str]) -> str:
+    """Normalized artist identity key for SQL partitioning.
+
+    MUST stay identical to app.services.suggestions_service._artist_key
+    (strip + casefold). Inlined rather than imported to keep sync_service
+    free of a suggestions_service import. Python casefold() is used instead
+    of SQLite lower(), which only folds ASCII.
+    """
+    return (artist or "").strip().casefold()
+
+
+def _recompute_artist_popularity_rank_sync() -> Dict[str, int]:
+    """Phase 10 (SYNC-07, D-04) — recompute Track.artist_popularity_rank.
+
+    Rank = 1-based position of a track among ITS OWN ARTIST's tracks by
+    rating_count DESC (ties -> id ASC). Never ranked globally. Tracks with
+    NULL rating_count get NULL rank (stale ranks are reset).
+
+    One window SELECT computes every rank; a single executemany UPDATE writes
+    them back (no correlated subquery against the window — that re-evaluates
+    per row on ~10k tracks). Returns signal-coverage counts for the post-sync
+    log (D-05).
+    """
+    conn = get_engine().raw_connection()
+    try:
+        # SQLAlchemy wraps the sqlite3 connection; create_function lives on
+        # the underlying DBAPI connection.
+        dbapi_conn = getattr(conn, "dbapi_connection", None) or conn.connection
+        dbapi_conn.create_function(
+            "composer_artist_key", 1, _composer_artist_key, deterministic=True
+        )
+        cursor = conn.cursor()
+        cursor.execute(
+            "SELECT ROW_NUMBER() OVER ("
+            "PARTITION BY composer_artist_key(artist) "
+            "ORDER BY rating_count DESC, id ASC) AS rnk, id "
+            "FROM track WHERE rating_count IS NOT NULL"
+        )
+        rows = [(int(r[0]), int(r[1])) for r in cursor.fetchall()]
+        cursor.executemany(
+            "UPDATE track SET artist_popularity_rank = ? WHERE id = ?", rows
+        )
+        cursor.execute(
+            "UPDATE track SET artist_popularity_rank = NULL "
+            "WHERE rating_count IS NULL AND artist_popularity_rank IS NOT NULL"
+        )
+        conn.commit()
+
+        cursor.execute(
+            "SELECT "
+            "SUM(CASE WHEN rating_count IS NOT NULL THEN 1 ELSE 0 END), "
+            "SUM(CASE WHEN skip_count IS NOT NULL THEN 1 ELSE 0 END), "
+            "SUM(CASE WHEN artist_popularity_rank IS NOT NULL THEN 1 ELSE 0 END), "
+            "COUNT(*) "
+            "FROM track"
+        )
+        rc_nonnull, sc_nonnull, ranked, total = cursor.fetchone()
+        return {
+            "rating_count_nonnull": int(rc_nonnull or 0),
+            "skip_count_nonnull": int(sc_nonnull or 0),
+            "ranked": int(ranked or 0),
+            "total": int(total or 0),
+        }
+    except Exception:
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+        raise
+    finally:
+        conn.close()
+
+
 def _get_last_sync_completed_sync() -> Optional[str]:
     """Get last_sync_completed from SyncState table (synchronous)."""
     engine = get_engine()
@@ -230,6 +303,24 @@ async def run_sync() -> None:
         _sync_status.state = SyncStateEnum.COMPLETED
         _sync_status.last_synced = now
         await asyncio.to_thread(_update_sync_state_sync, total or 0)
+
+        # Phase 10 (SYNC-07, D-04/D-05) — recompute within-artist popularity
+        # rank + log library-signal coverage. Best-effort: a failure here
+        # must NEVER alter sync state or block the analysis trigger.
+        try:
+            stats = await asyncio.to_thread(_recompute_artist_popularity_rank_sync)
+            logger.info(
+                "Library signals after sync: rating_count non-null=%d "
+                "skip_count non-null=%d ranked=%d / total=%d",
+                stats["rating_count_nonnull"],
+                stats["skip_count_nonnull"],
+                stats["ranked"],
+                stats["total"],
+            )
+        except Exception:
+            logger.exception(
+                "Artist popularity rank recompute failed; continuing."
+            )
 
         # Phase 8 Plan 02 Task 4 — DiscoveryAdd lifecycle hook 1 (DISC-06).
         # Stamp composer_sync_seen_at on any DiscoveryAdd whose artist
