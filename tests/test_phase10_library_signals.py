@@ -187,3 +187,173 @@ class TestMigrationAddsColumns:
             assert row == ("Keep Me", None, None, None)
         finally:
             conn.close()
+
+
+# ---------------------------------------------------------------------------
+# SYNC-07: within-artist popularity rank
+# ---------------------------------------------------------------------------
+
+
+def _seed(rows):
+    """rows: list of (artist, rating_count[, skip_count]) -> list of ids in order."""
+    from app.database import get_engine
+
+    ids = []
+    with Session(get_engine()) as session:
+        for i, row in enumerate(rows):
+            artist, rc = row[0], row[1]
+            sc = row[2] if len(row) > 2 else None
+            t = Track(
+                plex_rating_key="seed-%d" % i,
+                title="T%d" % i,
+                artist=artist,
+                rating_count=rc,
+                skip_count=sc,
+            )
+            session.add(t)
+            session.flush()
+            ids.append(t.id)
+        session.commit()
+    return ids
+
+
+def _ranks(ids):
+    from app.database import get_engine
+
+    with Session(get_engine()) as session:
+        by_id = {t.id: t.artist_popularity_rank for t in session.exec(select(Track)).all()}
+    return [by_id[i] for i in ids]
+
+
+class TestArtistPopularityRank:
+    def test_ranks_are_per_artist(self, signals_db):
+        from app.services.sync_service import _recompute_artist_popularity_rank_sync
+
+        ids = _seed([
+            ("Coldplay", 100), ("Coldplay", 900), ("Coldplay", 500),
+            ("Small Band", 5), ("Small Band", 50),
+        ])
+        _recompute_artist_popularity_rank_sync()
+        assert _ranks(ids) == [3, 1, 2, 2, 1]
+
+    def test_artist_key_is_casefold_strip_normalized(self, signals_db):
+        from app.services.sync_service import _recompute_artist_popularity_rank_sync
+
+        ids = _seed([("Björk", 10), (" BJÖRK ", 20)])
+        _recompute_artist_popularity_rank_sync()
+        assert _ranks(ids) == [2, 1]
+
+    def test_null_rating_count_gets_null_rank_and_stale_rank_reset(self, signals_db):
+        from app.database import get_engine
+        from app.services.sync_service import _recompute_artist_popularity_rank_sync
+
+        ids = _seed([("A", 10), ("A", None), ("A", 30)])
+        _recompute_artist_popularity_rank_sync()
+        assert _ranks(ids) == [2, None, 1]
+
+        # rating_count disappears on a later sync -> rank must reset to NULL.
+        with Session(get_engine()) as session:
+            t = session.get(Track, ids[2])
+            t.rating_count = None
+            session.add(t)
+            session.commit()
+        _recompute_artist_popularity_rank_sync()
+        assert _ranks(ids) == [1, None, None]
+
+    def test_ties_break_by_id_asc(self, signals_db):
+        from app.services.sync_service import _recompute_artist_popularity_rank_sync
+
+        ids = _seed([("Tie", 50), ("Tie", 50), ("Tie", 50)])
+        _recompute_artist_popularity_rank_sync()
+        assert _ranks(ids) == [1, 2, 3]
+
+    def test_returns_signal_counts(self, signals_db):
+        from app.services.sync_service import _recompute_artist_popularity_rank_sync
+
+        _seed([("A", 10, 0), ("A", None, 2), ("B", 7, None), ("C", None, None)])
+        stats = _recompute_artist_popularity_rank_sync()
+        assert stats["rating_count_nonnull"] == 2
+        assert stats["skip_count_nonnull"] == 2
+        assert stats["ranked"] == 2
+
+    def test_scale_matches_reference_ranking(self, signals_db):
+        import random
+        import time
+
+        from app.services.sync_service import _recompute_artist_popularity_rank_sync
+
+        rng = random.Random(1234)
+        rows = []
+        for i in range(3000):
+            artist = "Artist %d" % rng.randrange(150)
+            rc = None if rng.random() < 0.15 else rng.randrange(0, 500)
+            rows.append((artist, rc))
+        ids = _seed(rows)
+
+        start = time.monotonic()
+        _recompute_artist_popularity_rank_sync()
+        elapsed = time.monotonic() - start
+        assert elapsed < 5.0, "rank recompute took %.2fs" % elapsed
+
+        # Pure-Python reference ranking.
+        expected = {}
+        groups = {}
+        for tid, (artist, rc) in zip(ids, rows):
+            if rc is None:
+                expected[tid] = None
+                continue
+            groups.setdefault(artist.strip().casefold(), []).append((rc, tid))
+        for members in groups.values():
+            members.sort(key=lambda m: (-m[0], m[1]))
+            for pos, (_, tid) in enumerate(members, start=1):
+                expected[tid] = pos
+
+        assert _ranks(ids) == [expected[i] for i in ids]
+
+
+class TestRunSyncRankResilience:
+    def test_rank_failure_does_not_break_sync_or_analysis(self, monkeypatch):
+        from unittest.mock import AsyncMock, patch
+
+        import app.services.sync_service as svc
+
+        svc._sync_status = svc.SyncStatus()
+
+        setting = MagicMock()
+        setting.url = "http://plex:32400"
+        setting.extra_config = {"library_id": "1"}
+
+        def _boom():
+            raise RuntimeError("rank exploded")
+
+        trigger = AsyncMock()
+        monkeypatch.setattr(svc, "_recompute_artist_popularity_rank_sync", _boom)
+
+        async def _fake_tracks(*a, **kw):
+            return ([_td(key="r1")], 1)
+
+        with patch.object(svc, "get_setting", return_value=setting), \
+                patch.object(svc, "get_decrypted_credential", return_value="tok"), \
+                patch.object(svc, "_set_sync_started_sync"), \
+                patch.object(svc, "_update_sync_state_sync"), \
+                patch.object(svc, "_upsert_tracks_sync"), \
+                patch.object(svc, "get_library_tracks", side_effect=_fake_tracks), \
+                patch(
+                    "app.services.discovery_service.stamp_discovery_adds_composer_sync_seen",
+                    new=AsyncMock(),
+                ), \
+                patch(
+                    "app.services.analysis_service.trigger_post_sync_analysis",
+                    new=trigger,
+                ):
+            import asyncio
+
+            loop = asyncio.new_event_loop()
+            try:
+                loop.run_until_complete(svc.run_sync())
+            finally:
+                loop.close()
+
+        status = svc.get_sync_status()
+        assert status.state == svc.SyncStateEnum.COMPLETED
+        assert trigger.await_count == 1
