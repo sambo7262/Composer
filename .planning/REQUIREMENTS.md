@@ -21,15 +21,15 @@
 
 ### Suggestion Filters
 
-- [ ] **SUGG-15**: A track is never suggested if the same song (normalized artist + title, matching the existing vibe-playlist canonical key) is rated on any album.
-- [ ] **SUGG-16**: The queue never holds two copies of the same song (normalized artist + title) at once.
+- [x] **SUGG-15**: A track is never suggested if the same song (normalized artist + title, matching the existing vibe-playlist canonical key) is rated on any album.
+- [x] **SUGG-16**: The queue never holds two copies of the same song (normalized artist + title) at once.
 - [ ] **SUGG-17**: When the user rates a track, any other copy of that song still in the queue is removed from `SuggestionsMirror` and from the Plex `Composer · Suggestions` playlist.
 - [ ] **SUGG-18**: On the first v2.1 deploy, a one-shot `MigrationLog`-gated cleanup removes queued tracks that violate SUGG-15/16 from the mirror and Plex.
-- [ ] **SUGG-19**: Unrated tracks the user keeps skipping are excluded from suggestions (default threshold: `skipCount ≥ 2` and skips ≥ plays; constant, tunable later).
+- [x] **SUGG-19**: Unrated tracks the user keeps skipping are excluded from suggestions (default threshold: `skipCount ≥ 2` and skips ≥ plays; constant, tunable later).
 
 ### Queue Size & Mix
 
-- [ ] **SUGG-20**: Suggestions queue target size is 40 (up from 30); refill, eviction cap, weekly prune, and weekly discovery pick count all follow the new target.
+- [x] **SUGG-20**: Suggestions queue target size is 40 (up from 30); refill, eviction cap, weekly prune, and weekly discovery pick count all follow the new target.
 - [ ] **SUGG-21**: Refill fills the queue by set shares of the target: 60% unrated vibe-fit, 20% popular-unrated, 10% rediscovered favorites, 10% recently added.
 - [ ] **SUGG-22**: Popular-unrated picks come from unrated tracks ranked near the top of their own artist (per SYNC-07), sampled with weight toward higher within-artist rank.
 - [ ] **SUGG-23**: Rediscovered-favorite picks are rated tracks not played in 6+ months (by `last_viewed_at`), least-recently-played first; this share is capped at 10%.
@@ -62,12 +62,12 @@
 | SYNC-05 | Phase 10 | Complete |
 | SYNC-06 | Phase 10 | Complete |
 | SYNC-07 | Phase 10 | Complete |
-| SUGG-15 | Phase 10 | Pending |
-| SUGG-16 | Phase 10 | Pending |
+| SUGG-15 | Phase 10 | Complete |
+| SUGG-16 | Phase 10 | Complete |
 | SUGG-17 | Phase 10 | Pending |
 | SUGG-18 | Phase 10 | Pending |
-| SUGG-19 | Phase 10 | Pending |
-| SUGG-20 | Phase 10 | Pending |
+| SUGG-19 | Phase 10 | Complete |
+| SUGG-20 | Phase 10 | Complete |
 | SUGG-21 | Phase 11 | Pending |
 | SUGG-22 | Phase 11 | Pending |
 | SUGG-23 | Phase 11 | Pending |

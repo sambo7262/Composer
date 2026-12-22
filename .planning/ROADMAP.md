@@ -70,7 +70,7 @@ Plans:
 
 **Wave 2** *(blocked on Wave 1 completion)*
 
-- [ ] 10-02-PLAN.md — Shared song-key module; refill + discovery filters (rated song, dedupe, skip), target 40, picks range (4, 9) (SUGG-15/16/19/20)
+- [x] 10-02-PLAN.md — Shared song-key module; refill + discovery filters (rated song, dedupe, skip), target 40, picks range (4, 9) (SUGG-15/16/19/20)
 
 **Wave 3** *(blocked on Wave 2 completion)*
 
@@ -109,7 +109,7 @@ Plans:
 
 | Phase | Milestone | Plans | Status |
 |-------|-----------|-------|--------|
-| 10. Library Signals + Suggestion Filters | 1/3 | In Progress|  |
+| 10. Library Signals + Suggestion Filters | 2/3 | In Progress|  |
 | 11. Share-Based Queue Mix | v2.1 | 0/TBD | Not started |
 
 Deferred: ENG-02 (played-but-not-rated nudge) — user chose to keep it out of v2.1.

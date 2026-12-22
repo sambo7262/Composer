@@ -4,13 +4,13 @@ milestone: v2.1
 milestone_name: Suggestions Freshness
 status: executing
 stopped_at: Phase 7 context gathered via /gsd-discuss-phase. Four gray areas resolved (refill cadence + bootstrap, shortlist composition, queue UI + dismiss interaction, skip-tracking calibration); 13 implementation decisions captured in `07-CONTEXT.md`. Researcher and planner can proceed without re-asking the user. The system-prompt-caching fix (Anthropic >2048-token minimum that bit Phase 6.2) is folded into Phase 7 D-07 as the shared longer preamble — load-bearing for SC4 ("`cache_read_input_tokens` accumulating").
-last_updated: "2026-12-22T21:30:29.223Z"
+last_updated: "2026-12-22T21:44:43.064Z"
 last_activity: 2026-12-22
 progress:
   total_phases: 2
   completed_phases: 0
   total_plans: 3
-  completed_plans: 1
+  completed_plans: 2
   percent: 0
 ---
 
@@ -26,7 +26,7 @@ See: .planning/PROJECT.md (updated 2026-05-08)
 ## Current Position
 
 Phase: 10 (Library Signals + Suggestion Filters) — EXECUTING
-Plan: 2 of 3
+Plan: 3 of 3
 Status: Ready to execute
 Last activity: 2026-12-22
 
@@ -83,6 +83,7 @@ Last activity: 2026-12-22
 | Phase 05 P02 | ~2h | 3 tasks | 14 files |
 | Phase 05 P03 | ~1h | 3 tasks | 5 files |
 | Phase 10 P01 | 20min | 2 tasks | 5 files |
+| Phase 10 P02 | 25min | 3 tasks | 9 files |
 
 ## Accumulated Context
 
@@ -163,6 +164,8 @@ Recent decisions affecting current work:
 - [Phase 05-03]: TasteProfileSummary(BaseModel) is the AnthropicClient response shape — minimal {summary_text: str}; LLM failure persists structured aggregates with empty summary rather than crashing (T-05-16 mitigation)
 - [Phase 10-01]: artist_popularity_rank recompute lives in sync_service; partition key = strip().casefold() via SQLite UDF composer_artist_key (mirrors suggestions_service._artist_key)
 - [Phase 10-01]: full sync refreshes view_count with skip_count on existing rows (same Plex snapshot for skip filter); user_rating NOT refreshed by sync
+- [Phase 10]: 10-02: song_key lives in app/services/song_key.py (no service imports); vibe_service + Suggestions share it
+- [Phase 10]: 10-02: 260517-vyq rated refill fallback removed; bounded second pass over cached vibe pools fills empty-vibe shares
 
 ### Pending Todos
 
@@ -203,7 +206,7 @@ Recent decisions affecting current work:
 
 ## Session Continuity
 
-Last session: 2026-12-22T21:30:23.594Z
+Last session: 2026-12-22T21:44:37.123Z
 Stopped at: Phase 7 context gathered via /gsd-discuss-phase. Four gray areas resolved (refill cadence + bootstrap, shortlist composition, queue UI + dismiss interaction, skip-tracking calibration); 13 implementation decisions captured in `07-CONTEXT.md`. Researcher and planner can proceed without re-asking the user. The system-prompt-caching fix (Anthropic >2048-token minimum that bit Phase 6.2) is folded into Phase 7 D-07 as the shared longer preamble — load-bearing for SC4 ("`cache_read_input_tokens` accumulating").
 Resume file: None
 Next actions:
