@@ -48,6 +48,7 @@ from sqlmodel import Session, select
 from app.database import get_engine
 from app.models.track import Track
 from app.models.vibe import ManagedPlaylist, SlotInLog, TrackVibe, Vibe
+from app.services.song_key import song_key
 from app.services.plex_playlist_service import (
     remove_from_playlist,
     update_playlist_items,
@@ -274,7 +275,7 @@ def _canonical_rating_keys_sync(rating_keys: List[str]) -> List[str]:
         )
     canonical: dict[tuple[str, str], str] = {}
     for rating_key, artist, title in rows:
-        key = (artist.casefold().strip(), title.casefold().strip())
+        key = song_key(artist, title)
         existing = canonical.get(key)
         if existing is None or rating_key < existing:
             canonical[key] = rating_key
