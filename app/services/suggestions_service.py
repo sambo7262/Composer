@@ -52,6 +52,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import random
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Dict, List, Optional, Tuple
@@ -1569,6 +1570,101 @@ def _write_sql_refill_results_sync(
         return int(refill_id)  # type: ignore[return-value]
 
 
+async def _pick_vibe_fit(
+    vibe_target: int,
+    weights: List[Tuple[int, float]],
+    artist_counts: Dict[str, int],
+    cooldown_artists: set,
+    rated_keys: set,
+    song_keys_taken: set,
+    chosen_ids: set,
+) -> Tuple[List[dict], int]:
+    """Phase 10 two-pass vibe-fit picker (moved out of refill_mirror_sql in
+    Phase 11). Returns ``(picks, rated_excluded)``.
+
+    ``vibe_target`` = the vibe_fit share allocation plus any special-share
+    overflow (D-05). Mutates the shared variety state (``artist_counts``,
+    ``song_keys_taken``, ``chosen_ids``) so caps and dedupe hold across
+    every share in one refill.
+    """
+    # Allocate vibe_target across vibes proportional to library share.
+    # Largest-fractional-remainder rounding so allocation sums to target.
+    raw = [(vid, share * vibe_target) for vid, share in weights]
+    floored = [(vid, int(amount), amount - int(amount)) for vid, amount in raw]
+    allocated = sum(f for _, f, _ in floored)
+    remainder = vibe_target - allocated
+    floored.sort(key=lambda x: x[2], reverse=True)
+    allocations: dict = {}
+    for i, (vid, base, _frac) in enumerate(floored):
+        extra = 1 if i < remainder else 0
+        allocations[vid] = base + extra
+
+    # Candidates are unrated tracks (260516-uvr); distance is computed
+    # against the vibe centroid. Phase 10 (SUGG-15 / D-08): rated-song
+    # filter applied; an empty vibe's share is refilled from the other
+    # vibes' pools in the bounded second pass below.
+    picks: List[dict] = []
+    rated_excluded = 0
+    filtered_pools: Dict[int, List[dict]] = {}
+    for vid, n_picks in allocations.items():
+        if n_picks <= 0:
+            continue
+        raw_pool = await asyncio.to_thread(
+            _read_top_n_unrated_for_vibe_sync, vid, TOP_N_PER_VIBE,
+        )
+        pool = [
+            p for p in raw_pool
+            if song_key(p.get("artist"), p.get("title")) not in rated_keys
+        ]
+        rated_excluded += len(raw_pool) - len(pool)
+        filtered_pools[vid] = pool
+        pool = [p for p in pool if p["track_id"] not in chosen_ids]
+        if not pool:
+            continue
+        chosen = select_diverse_picks(
+            pool, n_picks, artist_counts, cooldown_artists,
+            song_keys_taken=song_keys_taken,
+        )
+        chosen_ids.update(p["track_id"] for p in chosen)
+        picks.extend(chosen)
+
+    # Bounded second pass (exactly one): when a vibe's pool was empty or
+    # exhausted, its share is filled from the other ACTIVE vibes' pools,
+    # heaviest vibe first. Vibes allocated 0 picks in the first pass (common
+    # on a deficit-1 play refill) are fetched lazily here — otherwise a single
+    # empty heaviest vibe would leave the queue short forever (review CR-01).
+    if len(picks) < vibe_target:
+        remaining = vibe_target - len(picks)
+        for vid, _share in sorted(weights, key=lambda w: w[1], reverse=True):
+            if remaining <= 0:
+                break
+            if vid not in filtered_pools:
+                raw_pool = await asyncio.to_thread(
+                    _read_top_n_unrated_for_vibe_sync, vid, TOP_N_PER_VIBE,
+                )
+                fetched = [
+                    p for p in raw_pool
+                    if song_key(p.get("artist"), p.get("title"))
+                    not in rated_keys
+                ]
+                rated_excluded += len(raw_pool) - len(fetched)
+                filtered_pools[vid] = fetched
+            pool = [
+                p for p in filtered_pools[vid]
+                if p["track_id"] not in chosen_ids
+            ]
+            if not pool:
+                continue
+            chosen = select_diverse_picks(
+                pool, remaining, artist_counts, cooldown_artists,
+                song_keys_taken=song_keys_taken,
+            )
+            chosen_ids.update(p["track_id"] for p in chosen)
+            picks.extend(chosen)
+            remaining -= len(chosen)
+    return picks, rated_excluded
+
+
 async def refill_mirror_sql(
     target: int = SUGGESTIONS_TARGET_SIZE,
 ) -> RefillResult:
@@ -1595,6 +1691,15 @@ async def refill_mirror_sql(
          ``_materialize_suggestions_plex_playlist(plex_url, plex_token,
          rating_keys)``; else call ``update_playlist_items(plex_url,
          plex_token, mp.plex_rating_key, rating_keys)``.
+
+    Phase 11 (D-04..D-11): after the active-vibes check the deficit is
+    split across shares (vibe_fit / popular / rediscovery / new_arrival)
+    against the queue's current composition via
+    :func:`allocate_share_slots`. Special shares are picked from their SQL
+    pools first; any shortfall overflows into the vibe-fit two-pass
+    (:func:`_pick_vibe_fit`). All shares share one artist cap / cooldown /
+    song-dedupe state. The batch is shuffled before positions are written
+    and one ``refill shares:`` INFO line records allocated vs actual.
 
     Returns a ``RefillResult`` with ``breaker_tripped=False`` always —
     SQL refill never trips a breaker (there is no LLM cost to gate).
@@ -1633,108 +1738,75 @@ async def refill_mirror_sql(
             breaker_tripped=False,
         )
 
-    # Allocate deficit across vibes proportional to library share.
-    # Largest-fractional-remainder rounding so allocation sums to deficit.
-    raw = [(vid, share * deficit) for vid, share in weights]
-    floored = [(vid, int(amount), amount - int(amount)) for vid, amount in raw]
-    allocated = sum(f for _, f, _ in floored)
-    remainder = deficit - allocated
-    # Sort by descending fractional remainder; bump those vibes by 1.
-    floored.sort(key=lambda x: x[2], reverse=True)
-    allocations: dict = {}
-    for i, (vid, base, _frac) in enumerate(floored):
-        extra = 1 if i < remainder else 0
-        allocations[vid] = base + extra
+    # Phase 11 (D-04) — split the deficit across shares against the queue's
+    # CURRENT composition (legacy NULL / discovery rows count as vibe_fit).
+    current_counts = await asyncio.to_thread(_read_mirror_source_counts_sync)
+    share_alloc = allocate_share_slots(deficit, current_counts, target)
 
-    # Per-vibe top-N + random sample of allocation. Candidates are unrated
-    # tracks (260516-uvr hotfix — rated tracks already live in their vibe
-    # playlists; Suggestions is a discovery surface). The unrated helper
-    # computes distance against the vibe centroid directly (TrackVibe is
-    # rated-only by design).
-    #
-    # Phase 10 (SUGG-15 / D-08): the 260517-vyq rated-TrackVibe fallback is
-    # gone — every entry of that pool is a rated song and the rated-song
-    # filter would drop it anyway. Resurfacing rated favorites is Phase 11's
-    # rediscovery share. An empty vibe's share is instead refilled from the
-    # other vibes' pools in the bounded second pass below.
     picks: List[dict] = []
-    # 261128-ee3 — artist diversity state shared across every vibe in this
-    # refill, seeded from what's already queued.
+    # 261128-ee3 / Phase 10 / Phase 11 D-05 — ONE set of variety state shared
+    # by every share in this refill, seeded from what's already queued:
+    # per-artist cap + cooldown, rated-song keys, song-key dedupe, chosen ids.
     artist_counts, cooldown_artists = await asyncio.to_thread(
         _read_artist_diversity_state_sync
     )
-    # Phase 10 (D-07 / D-09) — loaded once per refill. ``song_keys_taken``
-    # starts as the mirror's songs and grows with each pick so no song is
-    # queued twice (mirror copy or same-batch copy).
     rated_keys = await asyncio.to_thread(read_rated_song_keys_sync)
     song_keys_taken = await asyncio.to_thread(read_mirror_song_keys_sync)
     rated_excluded = 0
-    filtered_pools: Dict[int, List[dict]] = {}
     chosen_ids: set = set()
-    for vid, n_picks in allocations.items():
-        if n_picks <= 0:
+
+    # Special shares (D-06..D-08). A pool is only fetched when its share was
+    # allocated slots, so the common deficit-1 vibe_fit refill stays cheap.
+    pool_readers = {
+        "popular": _read_popular_unrated_pool_sync,
+        "new_arrival": _read_new_arrival_pool_sync,
+        "rediscovery": _read_rediscovery_pool_sync,
+    }
+    actual: Dict[str, int] = {name: 0 for name in SHARE_SOURCES}
+    overflow = 0
+    for share in SPECIAL_SHARE_PRIORITY:
+        alloc = share_alloc.get(share, 0)
+        if alloc <= 0:
             continue
-        raw_pool = await asyncio.to_thread(
-            _read_top_n_unrated_for_vibe_sync, vid, TOP_N_PER_VIBE,
-        )
-        pool = [
-            p for p in raw_pool
-            if song_key(p.get("artist"), p.get("title")) not in rated_keys
-        ]
-        rated_excluded += len(raw_pool) - len(pool)
-        filtered_pools[vid] = pool
+        raw_pool = await asyncio.to_thread(pool_readers[share])
+        if share == "rediscovery":
+            # D-07: rediscovery picks are rated by design — no rated-song
+            # filter. Song-key dedupe still applies via song_keys_taken.
+            pool = list(raw_pool)
+        else:
+            pool = [
+                p for p in raw_pool
+                if song_key(p.get("artist"), p.get("title")) not in rated_keys
+            ]
+            rated_excluded += len(raw_pool) - len(pool)
         pool = [p for p in pool if p["track_id"] not in chosen_ids]
-        if not pool:
-            continue
         chosen = select_diverse_picks(
-            pool, n_picks, artist_counts, cooldown_artists,
+            pool, alloc, artist_counts, cooldown_artists,
             song_keys_taken=song_keys_taken,
-        )
+        ) if pool else []
         chosen_ids.update(p["track_id"] for p in chosen)
         picks.extend(chosen)
+        actual[share] = len(chosen)
+        overflow += alloc - len(chosen)  # D-05: shortfall -> vibe-fit
 
-    # Bounded second pass (exactly one): when a vibe's pool was empty or
-    # exhausted, its share is filled from the other ACTIVE vibes' pools,
-    # heaviest vibe first. Vibes allocated 0 picks in the first pass (common
-    # on a deficit-1 play refill) are fetched lazily here — otherwise a single
-    # empty heaviest vibe would leave the queue short forever (review CR-01).
-    # Shares the same song_keys_taken / artist_counts / chosen_ids so dedupe,
-    # per-artist cap and no-repeat still hold.
+    # Vibe-fit (incl. overflow) — Phase 10 two-pass logic with lazy fetch of
+    # unallocated vibes, so special-pool shortfalls never stall the queue.
+    vibe_target = share_alloc["vibe_fit"] + overflow
+    if vibe_target > 0:
+        vibe_picks, vibe_rated_excluded = await _pick_vibe_fit(
+            vibe_target, weights, artist_counts, cooldown_artists,
+            rated_keys, song_keys_taken, chosen_ids,
+        )
+        picks.extend(vibe_picks)
+        rated_excluded += vibe_rated_excluded
+        actual["vibe_fit"] = len(vibe_picks)
+
     if len(picks) < deficit:
-        remaining = deficit - len(picks)
-        for vid, _share in sorted(weights, key=lambda w: w[1], reverse=True):
-            if remaining <= 0:
-                break
-            if vid not in filtered_pools:
-                raw_pool = await asyncio.to_thread(
-                    _read_top_n_unrated_for_vibe_sync, vid, TOP_N_PER_VIBE,
-                )
-                fetched = [
-                    p for p in raw_pool
-                    if song_key(p.get("artist"), p.get("title"))
-                    not in rated_keys
-                ]
-                rated_excluded += len(raw_pool) - len(fetched)
-                filtered_pools[vid] = fetched
-            pool = [
-                p for p in filtered_pools[vid]
-                if p["track_id"] not in chosen_ids
-            ]
-            if not pool:
-                continue
-            chosen = select_diverse_picks(
-                pool, remaining, artist_counts, cooldown_artists,
-                song_keys_taken=song_keys_taken,
-            )
-            chosen_ids.update(p["track_id"] for p in chosen)
-            picks.extend(chosen)
-            remaining -= len(chosen)
-        if len(picks) < deficit:
-            logger.warning(
-                "refill_mirror_sql: only %d/%d picks after second pass; "
-                "candidate pools exhausted",
-                len(picks), deficit,
-            )
+        logger.warning(
+            "refill_mirror_sql: only %d/%d picks after second pass; "
+            "candidate pools exhausted",
+            len(picks), deficit,
+        )
 
     skip_excluded = await asyncio.to_thread(_count_skip_excluded_tracks_sync)
     logger.info(
@@ -1742,6 +1814,19 @@ async def refill_mirror_sql(
         "(unrated library-wide) picks=%d/%d",
         rated_excluded, skip_excluded, len(picks), deficit,
     )
+    logger.info(
+        "refill shares: vibe_fit=%d/%d popular=%d/%d rediscovery=%d/%d "
+        "new_arrival=%d/%d overflow=%d",
+        actual["vibe_fit"], vibe_target,
+        actual["popular"], share_alloc["popular"],
+        actual["rediscovery"], share_alloc["rediscovery"],
+        actual["new_arrival"], share_alloc["new_arrival"],
+        overflow,
+    )
+
+    # D-11: shuffle across shares so a large refill doesn't put every popular
+    # pick in one block of the Plex playlist.
+    random.shuffle(picks)
 
     # Persist picks + RefillTriggerLog row.
     latency_ms = int((_time.monotonic() - start) * 1000)
@@ -1839,7 +1924,7 @@ async def refill_mirror_sql(
 
     return RefillResult(
         picks_made=len(picks),
-        shortlist_size=sum(allocations.values()),
+        shortlist_size=deficit,
         latency_ms=latency_ms,
         cost_usd=0.0,
         breaker_tripped=False,
