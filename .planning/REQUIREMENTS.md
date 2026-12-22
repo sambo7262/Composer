@@ -23,8 +23,8 @@
 
 - [x] **SUGG-15**: A track is never suggested if the same song (normalized artist + title, matching the existing vibe-playlist canonical key) is rated on any album.
 - [x] **SUGG-16**: The queue never holds two copies of the same song (normalized artist + title) at once.
-- [ ] **SUGG-17**: When the user rates a track, any other copy of that song still in the queue is removed from `SuggestionsMirror` and from the Plex `Composer · Suggestions` playlist.
-- [ ] **SUGG-18**: On the first v2.1 deploy, a one-shot `MigrationLog`-gated cleanup removes queued tracks that violate SUGG-15/16 from the mirror and Plex.
+- [x] **SUGG-17**: When the user rates a track, any other copy of that song still in the queue is removed from `SuggestionsMirror` and from the Plex `Composer · Suggestions` playlist.
+- [x] **SUGG-18**: On the first v2.1 deploy, a one-shot `MigrationLog`-gated cleanup removes queued tracks that violate SUGG-15/16 from the mirror and Plex.
 - [x] **SUGG-19**: Unrated tracks the user keeps skipping are excluded from suggestions (default threshold: `skipCount ≥ 2` and skips ≥ plays; constant, tunable later).
 
 ### Queue Size & Mix
@@ -64,8 +64,8 @@
 | SYNC-07 | Phase 10 | Complete |
 | SUGG-15 | Phase 10 | Complete |
 | SUGG-16 | Phase 10 | Complete |
-| SUGG-17 | Phase 10 | Pending |
-| SUGG-18 | Phase 10 | Pending |
+| SUGG-17 | Phase 10 | Complete |
+| SUGG-18 | Phase 10 | Complete |
 | SUGG-19 | Phase 10 | Complete |
 | SUGG-20 | Phase 10 | Complete |
 | SUGG-21 | Phase 11 | Pending |
