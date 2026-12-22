@@ -1,17 +1,16 @@
 ---
 gsd_state_version: 1.0
-milestone: v2.0
-milestone_name: — Music Companion
-status: Awaiting next milestone
-stopped_at: Phase 7 context gathered via /gsd-discuss-phase. Four gray areas resolved (refill cadence + bootstrap, shortlist composition, queue UI + dismiss interaction, skip-tracking calibration); 13 implementation decisions captured in `07-CONTEXT.md`. Researcher and planner can proceed without re-asking the user. The system-prompt-caching fix (Anthropic >2048-token minimum that bit Phase 6.2) is folded into Phase 7 D-07 as the shared longer preamble — load-bearing for SC4 ("`cache_read_input_tokens` accumulating").
-last_updated: "2026-05-29T19:50:37.340Z"
-last_activity: 2026-05-29 — Milestone v2.0 completed and archived
+milestone: v2.1
+milestone_name: Suggestions Freshness
+status: planning
+last_updated: "2026-12-22T21:07:08.484Z"
+last_activity: 2026-12-22
 progress:
-  total_phases: 11
-  completed_phases: 11
-  total_plans: 37
-  completed_plans: 37
-  percent: 100
+  total_phases: 0
+  completed_phases: 0
+  total_plans: 0
+  completed_plans: 0
+  percent: 0
 ---
 
 # Project State
@@ -25,10 +24,10 @@ See: .planning/PROJECT.md (updated 2026-05-08)
 
 ## Current Position
 
-Phase: Milestone v2.0 complete
+Phase: Not started (defining requirements)
 Plan: —
-Status: Awaiting next milestone
-Last activity: 2026-11-28 — Completed quick task 261128-ee3: weekly maintenance reliability + suggestions freshness
+Status: Defining requirements
+Last activity: 2026-12-22 — Milestone v2.1 started
 
 ### v2.0 Phase Snapshot
 

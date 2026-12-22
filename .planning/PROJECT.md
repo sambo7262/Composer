@@ -14,10 +14,20 @@ Your Plex stars are the truth. Composer turns them into living vibe playlists an
 
 Composer is a continuous music companion built around Plex `userRating` as the taste signal. Rated tracks auto-organize into 3–7 named vibe playlists; a continuously-refilling Suggestions queue + weekly LLM-driven discovery surfaces unrated tracks; Lidarr-aware artist discovery brings new music into the library. Mobile-first portrait UI throughout. Running in production on user's Synology NAS.
 
-**Next milestone:** TBD — run `/gsd-new-milestone` to start the next cycle.
+## Current Milestone: v2.1 Suggestions Freshness
 
-**Candidate carry-forwards:**
-- **ENG-02 (played-but-not-rated nudge)** — surface tracks with `viewCount ≥ 5 AND user_rating = 0` on the vibes home; tap → Plexamp deeplink. Not covered by Suggestions/discovery loop. ~1–2 hrs scope.
+**Goal:** Make the Composer · Suggestions queue the main source of freshness — a deliberate mix of unrated vibe-fit tracks, each artist's best-known unrated songs, forgotten 5★ favorites, and new arrivals — with no duplicate or already-rated songs.
+
+**Target features:**
+- Song-level dedupe: never suggest a song (artist+title) that's rated on any album; no two copies of one song in the queue
+- Queue target size 30 → 40
+- Sync Plex popularity (`ratingCount`, Last.fm listeners) and `skipCount`; popularity ranked within each artist
+- Skip-heavy unrated tracks filtered/deprioritized
+- Set-share fill: 60% unrated vibe-fit · 20% popular-unrated · 10% rated-not-played-6mo · 10% recently added; shortfall overflows to unrated vibe-fit
+- Ships as a single deploy
+
+**Candidate carry-forwards (not in v2.1):**
+- **ENG-02 (played-but-not-rated nudge)** — deferred again by user choice 2026-12-22.
 
 **Key context:**
 - User has 460+ rated tracks (and growing) across a ~10k-track Plex library
@@ -56,7 +66,7 @@ Shipped in v2.0 (phases 5–8):
 
 ### Active
 
-(No active requirements — next milestone TBD. Run `/gsd-new-milestone` to define scope.)
+See `.planning/REQUIREMENTS.md` for v2.1 Suggestions Freshness requirements (SUGG-15+).
 
 ### Out of Scope
 
@@ -109,6 +119,8 @@ Shipped in v2.0 (phases 5–8):
 | v2.0: Hands-off existing Plex playlists | Composer only manages its own (vibes + Suggestions); never touches user-created playlists | Locked v2.0 |
 | v2.0: Mobile-first | Primary access pattern is phone in portrait; design constraint for every new screen | Locked v2.0 |
 | v2.0: Retire v1 mood-chat | Companion model replaces it; cleaner mental model, no two-mode UX | Locked v2.0 |
+| v2.1: Set-share Suggestions fill | Freshness without drowning the rating loop; unrated vibe-fit stays the majority and absorbs any shortfall | Locked v2.1 |
+| v2.1: Popularity ranked within artist | Global Last.fm counts would make every pick a mega-artist; per-artist rank surfaces each artist's best-known songs | Locked v2.1 |
 
 ## Evolution
 
@@ -128,6 +140,4 @@ This document evolves at phase transitions and milestone boundaries.
 4. Update Context with current state
 
 ---
-*Last updated: 2026-05-17 — Phase 08 (Lidarr Discovery + Polish) complete. All 5 plans landed: Lidarr client + sync cron + schema bootstrap; LB/MB discovery pipeline via Sunday cron tick; vibe-color propagation + home cost chip; `/discover` + library mobile rewrite; `/debug/discovery` + OPS-06 legacy-playlist guard. Milestone v2.0 (Music Companion) is feature-complete — Phase 9 remains optional and cuttable.*
-
-**Phase 07.1 highlights:** Replaced the LLM-on-every-refill suggestions hot path with SQL-driven refill from pre-computed TrackVibe.distance (zero LLM tokens per play). Added weekly LLM discovery cron (Sun 03:00 UTC) that backfills 3-7 fresh picks. Steady-state cost dropped from ~$150/month to ~$0.20/month. New requirements landed: SUGG-12 (SQL refill), SUGG-13 (weekly discovery), SUGG-14 (defensive max_tokens). SUGG-04 reworked. Plus quick task 260516-gym: weekly Plex Suggestions playlist prune aligned with the Sunday cron so playlists reset to ~30 fresh tracks weekly. 3 NAS-UAT gaps surfaced and closed in-phase (GAP-01 prompt 200K, GAP-02 htmx polling loop, GAP-03 PlexAPI int-cast). Remaining HUMAN-UAT items #1/#3/#4 will be verified Sunday 2026-05-17 post-cron-tick; any findings will be folded into bug-fix quick tasks.
+*Last updated: 2026-12-22 — Milestone v2.1 Suggestions Freshness started.*
