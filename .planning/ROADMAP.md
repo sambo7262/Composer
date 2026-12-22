@@ -66,7 +66,7 @@ Archives: [`v2.0-ROADMAP.md`](milestones/v2.0-ROADMAP.md), [`v2.0-REQUIREMENTS.m
 Plans:
 **Wave 1**
 
-- [ ] 10-01-PLAN.md — Track rating_count/skip_count/artist_popularity_rank: migration, Plex mapping, upsert refresh, post-sync rank + log (SYNC-05/06/07)
+- [x] 10-01-PLAN.md — Track rating_count/skip_count/artist_popularity_rank: migration, Plex mapping, upsert refresh, post-sync rank + log (SYNC-05/06/07)
 
 **Wave 2** *(blocked on Wave 1 completion)*
 
@@ -109,7 +109,7 @@ Plans:
 
 | Phase | Milestone | Plans | Status |
 |-------|-----------|-------|--------|
-| 10. Library Signals + Suggestion Filters | v2.1 | 0/3 | Not started |
+| 10. Library Signals + Suggestion Filters | 1/3 | In Progress|  |
 | 11. Share-Based Queue Mix | v2.1 | 0/TBD | Not started |
 
 Deferred: ENG-02 (played-but-not-rated nudge) — user chose to keep it out of v2.1.

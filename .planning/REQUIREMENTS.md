@@ -15,9 +15,9 @@
 
 ### Library Signals
 
-- [ ] **SYNC-05**: Library sync stores each track's Plex popularity (`ratingCount`, Last.fm listeners) and `skipCount` on the Track row; both are nullable and default safely when Plex omits them.
-- [ ] **SYNC-06**: Popularity and skip counts are refreshed for every track on each library sync (sync is a full paginated upsert, so the first post-deploy sync backfills the whole library — no separate backfill job); the upsert updates these fields on existing rows, not just new ones.
-- [ ] **SYNC-07**: Each track has a within-artist popularity rank (its position among that artist's tracks by `ratingCount`), recomputed after sync, so "popular" means "one of this artist's best-known songs" regardless of how big the artist is.
+- [x] **SYNC-05**: Library sync stores each track's Plex popularity (`ratingCount`, Last.fm listeners) and `skipCount` on the Track row; both are nullable and default safely when Plex omits them.
+- [x] **SYNC-06**: Popularity and skip counts are refreshed for every track on each library sync (sync is a full paginated upsert, so the first post-deploy sync backfills the whole library — no separate backfill job); the upsert updates these fields on existing rows, not just new ones.
+- [x] **SYNC-07**: Each track has a within-artist popularity rank (its position among that artist's tracks by `ratingCount`), recomputed after sync, so "popular" means "one of this artist's best-known songs" regardless of how big the artist is.
 
 ### Suggestion Filters
 
@@ -59,9 +59,9 @@
 
 | Requirement | Phase | Status |
 |-------------|-------|--------|
-| SYNC-05 | Phase 10 | Pending |
-| SYNC-06 | Phase 10 | Pending |
-| SYNC-07 | Phase 10 | Pending |
+| SYNC-05 | Phase 10 | Complete |
+| SYNC-06 | Phase 10 | Complete |
+| SYNC-07 | Phase 10 | Complete |
 | SUGG-15 | Phase 10 | Pending |
 | SUGG-16 | Phase 10 | Pending |
 | SUGG-17 | Phase 10 | Pending |

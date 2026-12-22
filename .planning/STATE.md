@@ -4,13 +4,13 @@ milestone: v2.1
 milestone_name: Suggestions Freshness
 status: executing
 stopped_at: Phase 7 context gathered via /gsd-discuss-phase. Four gray areas resolved (refill cadence + bootstrap, shortlist composition, queue UI + dismiss interaction, skip-tracking calibration); 13 implementation decisions captured in `07-CONTEXT.md`. Researcher and planner can proceed without re-asking the user. The system-prompt-caching fix (Anthropic >2048-token minimum that bit Phase 6.2) is folded into Phase 7 D-07 as the shared longer preamble — load-bearing for SC4 ("`cache_read_input_tokens` accumulating").
-last_updated: "2026-12-22T21:23:12.255Z"
-last_activity: 2026-12-22 -- Phase 10 planning complete
+last_updated: "2026-12-22T21:30:29.223Z"
+last_activity: 2026-12-22
 progress:
   total_phases: 2
   completed_phases: 0
   total_plans: 3
-  completed_plans: 0
+  completed_plans: 1
   percent: 0
 ---
 
@@ -21,14 +21,14 @@ progress:
 See: .planning/PROJECT.md (updated 2026-05-08)
 
 **Core value:** Your Plex stars are the truth. Composer turns them into living vibe playlists and a steady stream of personalized discoveries — without you having to describe a vibe each time.
-**Current focus:** Milestone v2.0 feature-complete — Phase 8 wrapped 2026-05-29
+**Current focus:** Phase 10 — Library Signals + Suggestion Filters
 
 ## Current Position
 
-Phase: Not started (defining requirements)
-Plan: —
+Phase: 10 (Library Signals + Suggestion Filters) — EXECUTING
+Plan: 2 of 3
 Status: Ready to execute
-Last activity: 2026-12-22 -- Phase 10 planning complete
+Last activity: 2026-12-22
 
 ### v2.0 Phase Snapshot
 
@@ -82,6 +82,7 @@ Last activity: 2026-12-22 -- Phase 10 planning complete
 | Phase 05 P01 | ~2h | 3 tasks | 21 files |
 | Phase 05 P02 | ~2h | 3 tasks | 14 files |
 | Phase 05 P03 | ~1h | 3 tasks | 5 files |
+| Phase 10 P01 | 20min | 2 tasks | 5 files |
 
 ## Accumulated Context
 
@@ -160,6 +161,8 @@ Recent decisions affecting current work:
 - [Phase 05-03]: System prompt for taste profile padded above 2048 tokens with real Composer context — identical across calls within 1h TTL = cache engages
 - [Phase 05-03]: Recompute trigger uses true accumulation: prior.rated_track_count snapshot vs current count >=10% threshold; fires from handle_rating_changed via lazy import + try/except (best-effort — never breaks rating-update path)
 - [Phase 05-03]: TasteProfileSummary(BaseModel) is the AnthropicClient response shape — minimal {summary_text: str}; LLM failure persists structured aggregates with empty summary rather than crashing (T-05-16 mitigation)
+- [Phase 10-01]: artist_popularity_rank recompute lives in sync_service; partition key = strip().casefold() via SQLite UDF composer_artist_key (mirrors suggestions_service._artist_key)
+- [Phase 10-01]: full sync refreshes view_count with skip_count on existing rows (same Plex snapshot for skip filter); user_rating NOT refreshed by sync
 
 ### Pending Todos
 
@@ -200,9 +203,9 @@ Recent decisions affecting current work:
 
 ## Session Continuity
 
-Last session: 2026-05-13T01:00:00Z
+Last session: 2026-12-22T21:30:23.594Z
 Stopped at: Phase 7 context gathered via /gsd-discuss-phase. Four gray areas resolved (refill cadence + bootstrap, shortlist composition, queue UI + dismiss interaction, skip-tracking calibration); 13 implementation decisions captured in `07-CONTEXT.md`. Researcher and planner can proceed without re-asking the user. The system-prompt-caching fix (Anthropic >2048-token minimum that bit Phase 6.2) is folded into Phase 7 D-07 as the shared longer preamble — load-bearing for SC4 ("`cache_read_input_tokens` accumulating").
-Resume file: .planning/phases/07-suggestions-queue-v1-chat-retirement/07-CONTEXT.md
+Resume file: None
 Next actions:
 
   - `/gsd-plan-phase 7` to break Phase 7 into plans. Researcher reads `07-CONTEXT.md` for what to investigate; planner reads it for what's locked.
