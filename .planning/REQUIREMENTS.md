@@ -59,4 +59,20 @@
 
 | Requirement | Phase | Status |
 |-------------|-------|--------|
-| (filled by roadmapper) | | |
+| SYNC-05 | Phase 10 | Pending |
+| SYNC-06 | Phase 10 | Pending |
+| SYNC-07 | Phase 10 | Pending |
+| SUGG-15 | Phase 10 | Pending |
+| SUGG-16 | Phase 10 | Pending |
+| SUGG-17 | Phase 10 | Pending |
+| SUGG-18 | Phase 10 | Pending |
+| SUGG-19 | Phase 10 | Pending |
+| SUGG-20 | Phase 10 | Pending |
+| SUGG-21 | Phase 11 | Pending |
+| SUGG-22 | Phase 11 | Pending |
+| SUGG-23 | Phase 11 | Pending |
+| SUGG-24 | Phase 11 | Pending |
+| SUGG-25 | Phase 11 | Pending |
+| DEBUG-06 | Phase 11 | Pending |
+
+**Coverage:** 15/15 requirements mapped ✓
