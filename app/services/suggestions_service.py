@@ -1665,7 +1665,33 @@ async def _pick_vibe_fit(
     return picks, rated_excluded
 
 
+_refill_lock: Optional[asyncio.Lock] = None
+_refill_lock_loop = None
+
+
+def _get_refill_lock() -> asyncio.Lock:
+    """One refill at a time per event loop (review 11 WR-02): the event
+    dispatcher, scheduler and api_vibes can trigger overlapping refills,
+    which would read the same deficit/composition and over-fill the queue
+    or break the rediscovery cap. Created lazily per loop (Py3.9 binds a
+    Lock to the loop current at construction)."""
+    global _refill_lock, _refill_lock_loop
+    loop = asyncio.get_event_loop()
+    if _refill_lock is None or _refill_lock_loop is not loop:
+        _refill_lock = asyncio.Lock()
+        _refill_lock_loop = loop
+    return _refill_lock
+
+
 async def refill_mirror_sql(
+    target: int = SUGGESTIONS_TARGET_SIZE,
+) -> RefillResult:
+    """Serialized entry point — see :func:`_refill_mirror_sql_unlocked`."""
+    async with _get_refill_lock():
+        return await _refill_mirror_sql_unlocked(target)
+
+
+async def _refill_mirror_sql_unlocked(
     target: int = SUGGESTIONS_TARGET_SIZE,
 ) -> RefillResult:
     """Phase 7.1 SUGG-12 — SQL-driven mirror refill. Replaces the deleted
@@ -1763,31 +1789,61 @@ async def refill_mirror_sql(
         "rediscovery": _read_rediscovery_pool_sync,
     }
     actual: Dict[str, int] = {name: 0 for name in SHARE_SOURCES}
-    overflow = 0
-    for share in SPECIAL_SHARE_PRIORITY:
-        alloc = share_alloc.get(share, 0)
-        if alloc <= 0:
+    filtered_special_pools: Dict[str, List[dict]] = {}
+
+    async def _special_pool(share: str) -> List[dict]:
+        nonlocal rated_excluded
+        if share not in filtered_special_pools:
+            raw_pool = await asyncio.to_thread(pool_readers[share])
+            if share == "rediscovery":
+                # D-07: rediscovery picks are rated by design — no rated-song
+                # filter. Song-key dedupe still applies via song_keys_taken.
+                pool = list(raw_pool)
+            else:
+                pool = [
+                    p for p in raw_pool
+                    if song_key(p.get("artist"), p.get("title"))
+                    not in rated_keys
+                ]
+                rated_excluded += len(raw_pool) - len(pool)
+            filtered_special_pools[share] = pool
+        return [
+            p for p in filtered_special_pools[share]
+            if p["track_id"] not in chosen_ids
+        ]
+
+    # Special shares in allocation order (largest want first). A share that
+    # can't fill passes its shortfall to the NEXT special share that is still
+    # under target (never above its want), and only what's left overflows to
+    # vibe-fit — so an empty pool (e.g. no new arrivals this month) can't
+    # starve rediscovery/popular on every deficit-1 play refill (review
+    # 11 CR-02).
+    targets = share_targets(target)
+    wants = {
+        s: max(0, targets[s] - int(current_counts.get(s, 0) or 0))
+        for s in SPECIAL_SHARE_PRIORITY
+    }
+    order = sorted(
+        SPECIAL_SHARE_PRIORITY,
+        key=lambda n: (-wants[n], SPECIAL_SHARE_PRIORITY.index(n)),
+    )
+    carry = 0
+    for share in order:
+        budget = share_alloc.get(share, 0) + carry
+        request = min(budget, wants[share])
+        if request <= 0:
+            carry = budget
             continue
-        raw_pool = await asyncio.to_thread(pool_readers[share])
-        if share == "rediscovery":
-            # D-07: rediscovery picks are rated by design — no rated-song
-            # filter. Song-key dedupe still applies via song_keys_taken.
-            pool = list(raw_pool)
-        else:
-            pool = [
-                p for p in raw_pool
-                if song_key(p.get("artist"), p.get("title")) not in rated_keys
-            ]
-            rated_excluded += len(raw_pool) - len(pool)
-        pool = [p for p in pool if p["track_id"] not in chosen_ids]
+        pool = await _special_pool(share)
         chosen = select_diverse_picks(
-            pool, alloc, artist_counts, cooldown_artists,
+            pool, request, artist_counts, cooldown_artists,
             song_keys_taken=song_keys_taken,
         ) if pool else []
         chosen_ids.update(p["track_id"] for p in chosen)
         picks.extend(chosen)
         actual[share] = len(chosen)
-        overflow += alloc - len(chosen)  # D-05: shortfall -> vibe-fit
+        carry = budget - len(chosen)
+    overflow = carry  # D-05: remaining shortfall -> vibe-fit
 
     # Vibe-fit (incl. overflow) — Phase 10 two-pass logic with lazy fetch of
     # unallocated vibes, so special-pool shortfalls never stall the queue.
@@ -1800,6 +1856,31 @@ async def refill_mirror_sql(
         picks.extend(vibe_picks)
         rated_excluded += vibe_rated_excluded
         actual["vibe_fit"] = len(vibe_picks)
+
+    # Final backfill (review 11 CR-03): if vibe-fit ran dry too (e.g. unrated
+    # tracks lack audio features — Phase 10 WR-01), top up from the popular
+    # and new-arrival pools beyond their share rather than leave the queue
+    # short. Never rediscovery — its 10% cap is a hard ceiling. Over-target
+    # shares self-correct: their want is 0 on later refills.
+    backfilled = 0
+    for share in ("popular", "new_arrival"):
+        missing = deficit - len(picks)
+        if missing <= 0:
+            break
+        pool = await _special_pool(share)
+        chosen = select_diverse_picks(
+            pool, missing, artist_counts, cooldown_artists,
+            song_keys_taken=song_keys_taken,
+        ) if pool else []
+        chosen_ids.update(p["track_id"] for p in chosen)
+        picks.extend(chosen)
+        actual[share] += len(chosen)
+        backfilled += len(chosen)
+    if backfilled:
+        logger.info(
+            "refill_mirror_sql: vibe-fit short; backfilled %d from "
+            "popular/new_arrival", backfilled,
+        )
 
     if len(picks) < deficit:
         logger.warning(

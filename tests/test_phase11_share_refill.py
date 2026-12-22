@@ -660,3 +660,116 @@ class TestRediscoveryProtection:
         ids = _mirror_ids(db)
         assert fave.id in ids
         assert vf.id not in ids
+
+
+# ---------------------------------------------------------------------------
+# Phase 11 code review fixes (11-REVIEW.md CR-01..CR-03, WR-02)
+# ---------------------------------------------------------------------------
+
+
+class TestReviewFixes:
+    def test_empty_special_pool_passes_slot_to_next_special(self, db):
+        """CR-02: new_arrival has the largest want but an empty pool; its
+        slot must go to rediscovery (still under target), not vibe_fit."""
+        from app.services.suggestions_service import refill_mirror_sql
+
+        _managed(db)
+        _setup_vibe(db, "A")
+        # 39 rows: new_arrival want 4 (empty pool), rediscovery want 1.
+        _seed_mirror(db, {"vibe_fit": 28, "popular": 8,
+                          "rediscovery": 3, "new_arrival": 0})
+        _vibe_tracks(db, 10)
+        _rediscovery_tracks(db, 5)
+
+        result = _run_async(refill_mirror_sql())
+
+        assert result.picks_made == 1
+        counts = _source_counts(db)
+        assert counts["rediscovery"] == 4
+        assert counts["vibe_fit"] == 28
+
+    def test_vibe_fit_dry_backfills_from_popular(self, db):
+        """CR-03: vibe-fit has no candidates (unrated tracks lack features);
+        the queue must still reach target from the popular pool."""
+        from app.services.suggestions_service import refill_mirror_sql
+
+        _managed(db)
+        _setup_vibe(db, "A")
+        _seed_mirror(db, {"vibe_fit": 23, "popular": 8,
+                          "rediscovery": 4, "new_arrival": 4})
+        _popular_tracks(db, 20)
+
+        result = _run_async(refill_mirror_sql())
+
+        assert result.picks_made == 1
+        assert len(_rows(db)) == 40
+        assert _source_counts(db)["popular"] == 9
+
+    def test_backfill_never_exceeds_rediscovery_cap(self, db):
+        from app.services.suggestions_service import refill_mirror_sql
+
+        _managed(db)
+        _setup_vibe(db, "A")
+        _seed_mirror(db, {"vibe_fit": 20})
+        _rediscovery_tracks(db, 30)
+
+        _run_async(refill_mirror_sql())
+
+        assert _source_counts(db)["rediscovery"] <= 4
+
+    def test_concurrent_refills_do_not_overfill(self, db):
+        """WR-02: overlapping refills are serialized."""
+        from app.services.suggestions_service import refill_mirror_sql
+
+        _managed(db)
+        _setup_vibe(db, "A")
+        _vibe_tracks(db, 60)
+        _popular_tracks(db, 20)
+
+        async def _both():
+            await asyncio.gather(refill_mirror_sql(), refill_mirror_sql())
+
+        _run_async(_both())
+        assert len(_rows(db)) == 40
+
+
+class TestLastViewedNormalization:
+    def test_epoch_string_becomes_iso_utc(self):
+        from app.services.event_handlers import normalize_last_viewed_at
+
+        assert normalize_last_viewed_at("1766400000").startswith("2025-12-22T")
+        assert normalize_last_viewed_at("1766400000").endswith("+00:00")
+
+    def test_iso_and_none_pass_through(self):
+        from app.services.event_handlers import normalize_last_viewed_at
+
+        iso = "2026-01-02T03:04:05+00:00"
+        assert normalize_last_viewed_at(iso) == iso
+        assert normalize_last_viewed_at(None) is None
+
+    def test_startup_normalizes_existing_epoch_rows(self, db, test_engine):
+        from app.database import _normalize_epoch_last_viewed_at
+
+        epoch = _track(db, "ep", "Ep", "Ep", last_viewed_at="1766400000")
+        iso = _track(db, "is", "Is", "Is", last_viewed_at="2026-01-02T03:04:05+00:00")
+
+        assert _normalize_epoch_last_viewed_at(test_engine) == 1
+        assert _normalize_epoch_last_viewed_at(test_engine) == 0  # idempotent
+        db.expire_all()
+        from app.models.track import Track
+        assert db.get(Track, epoch.id).last_viewed_at.startswith("2025-12-22T")
+        assert db.get(Track, iso.id).last_viewed_at == "2026-01-02T03:04:05+00:00"
+
+    def test_recent_webhook_play_not_rediscovered(self, db):
+        """CR-01 end-to-end: a 5★ track played yesterday via webhook (epoch
+        string, normalized on write) is not rediscovery-eligible."""
+        from app.services.event_handlers import _update_track_play_sync
+        from app.services.suggestions_service import _read_rediscovery_pool_sync
+
+        t = _track(db, "fav", "Fav", "Fav", user_rating=10.0,
+                   last_viewed_at=_iso(400))
+        yesterday = int((datetime.now(timezone.utc) - timedelta(days=1)).timestamp())
+        _update_track_play_sync("fav", str(yesterday))
+
+        ids = {p["track_id"] for p in _read_rediscovery_pool_sync()}
+        assert t.id not in ids

@@ -136,6 +136,25 @@ def _update_track_rating_sync(
         session.commit()
 
 
+def normalize_last_viewed_at(value: Optional[str]) -> Optional[str]:
+    """Return ``last_viewed_at`` as an ISO-8601 UTC string.
+
+    Plex webhooks send ``lastViewedAt`` as epoch seconds; the poll path
+    already stores ISO. Mixed formats break every text comparison against an
+    ISO cutoff ("1766..." < "2026-..." is always true) — Phase 11 review
+    CR-01 (rediscovery + soft-negative sweep). Non-numeric values pass
+    through unchanged.
+    """
+    if value is None:
+        return None
+    text_value = str(value).strip()
+    if text_value.isdigit():
+        return datetime.fromtimestamp(
+            int(text_value), tz=timezone.utc
+        ).isoformat()
+    return text_value
+
+
 def _update_track_play_sync(rating_key: str, last_viewed_at: str) -> None:
     """Phase 5 Plan 02 / RATE-04: increment view_count, set last_viewed_at."""
     with Session(get_engine()) as session:
@@ -147,7 +166,7 @@ def _update_track_play_sync(rating_key: str, last_viewed_at: str) -> None:
             )
             return
         track.view_count = (track.view_count or 0) + 1
-        track.last_viewed_at = last_viewed_at
+        track.last_viewed_at = normalize_last_viewed_at(last_viewed_at)
         session.add(track)
         session.commit()
 

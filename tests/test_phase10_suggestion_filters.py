@@ -381,6 +381,7 @@ class TestRefillSecondPass:
         assert set(ids) <= b_ids
         assert vb.id  # vibe B existed
 
+    @pytest.mark.usefixtures("no_special_share_pools")
     def test_deficit_one_heaviest_vibe_empty_fills_from_unallocated_vibe(self, db):
         """Review CR-01: a play refill (deficit 1) allocates its single slot
         to the heaviest vibe. If that vibe's pool is empty, the second pass

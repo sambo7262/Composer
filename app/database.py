@@ -268,6 +268,26 @@ def _migrate_add_columns(engine) -> None:
     conn.close()
 
 
+def _normalize_epoch_last_viewed_at(engine) -> int:
+    """Convert all-digit (epoch seconds) track.last_viewed_at to ISO UTC."""
+    conn = engine.raw_connection()
+    try:
+        cursor = conn.cursor()
+        cursor.execute(
+            "UPDATE track SET last_viewed_at = "
+            "strftime('%Y-%m-%dT%H:%M:%S+00:00', CAST(last_viewed_at AS INTEGER), 'unixepoch') "
+            "WHERE last_viewed_at IS NOT NULL AND last_viewed_at != '' "
+            "AND last_viewed_at NOT GLOB '*[^0-9]*'"
+        )
+        changed = cursor.rowcount
+        conn.commit()
+        if changed:
+            logger.info("init_db: normalized %d epoch last_viewed_at values to ISO", changed)
+        return changed
+    finally:
+        conn.close()
+
+
 def init_db() -> None:
     """Create all database tables and migrate schema if needed."""
     # Import models to register them with SQLModel metadata
@@ -333,3 +353,12 @@ def init_db() -> None:
     except Exception:
         logger.exception("init_db: unexpected error in _migrate_add_columns")
         raise
+
+    # Phase 11 review CR-01 — idempotent data fix: webhook-written
+    # last_viewed_at values were stored as epoch seconds; convert them to
+    # ISO-8601 UTC so text comparisons against ISO cutoffs work. Matches only
+    # all-digit values, so re-running is a no-op.
+    try:
+        _normalize_epoch_last_viewed_at(engine)
+    except Exception:
+        logger.exception("init_db: last_viewed_at normalization failed; continuing")
