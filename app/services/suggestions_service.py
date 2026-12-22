@@ -89,6 +89,10 @@ PHASE_07_MIGRATION_ID = "7.0-suggestions-bootstrap"
 # carryover state once so maybe_schedule_refill's deficit gate can re-open
 # and the rate-feedback loop unstalls. Gated by MigrationLog(phase_id=...).
 PHASE_08_3_MIGRATION_ID = "8.3-trim-suggestions-mirror-to-target"
+# Phase 10 SUGG-18 / D-11 — one-shot lifespan cleanup of carry-over queue
+# rows whose song is rated anywhere, plus duplicate song copies (keeps the
+# oldest). Gated by MigrationLog(phase_id=...).
+PHASE_10_SONG_DEDUPE_MIGRATION_ID = "10-suggestions-song-dedupe"
 # Sentinel for "Plex playlist not yet created" — Plan 02 first refill detects
 # this and runs the real plex_playlist_service.create_playlist call with the
 # first batch of suggestions.
@@ -1838,6 +1842,222 @@ async def run_phase_08_3_trim_suggestions_mirror_to_target() -> None:
         "Phase 8.3 mirror-trim migration complete: evicted %d rows "
         "(mirror_size %d → %d, plex_removed=%d)",
         evict_count, current, current - evict_count, plex_removed,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Phase 10 SUGG-17 / SUGG-18 — rated-song eviction + one-shot song dedupe.
+#
+# Song identity is app.services.song_key.song_key (D-06); matching runs in
+# Python, never via SQL lower() (D-07).
+# ---------------------------------------------------------------------------
+
+
+def _read_song_key_for_rating_key_sync(
+    plex_rating_key: str,
+) -> Optional[Tuple[str, str]]:
+    """Song key of the track with ``plex_rating_key``; None if unknown."""
+    with Session(get_engine()) as session:
+        row = session.execute(
+            text("SELECT artist, title FROM track WHERE plex_rating_key = :rk"),
+            {"rk": plex_rating_key},
+        ).first()
+    if row is None:
+        return None
+    return song_key(row[0], row[1])
+
+
+def _read_mirror_rows_with_song_sync(session) -> list:
+    """(sm.id, plex_rating_key, artist, title) for every mirror row, oldest
+    first by ``(added_at, id)``. Caller owns the session."""
+    return session.execute(
+        text(
+            "SELECT sm.id, t.plex_rating_key, t.artist, t.title "
+            "FROM suggestionsmirror sm JOIN track t ON t.id = sm.track_id "
+            "ORDER BY sm.added_at ASC, sm.id ASC"
+        )
+    ).all()
+
+
+def _delete_mirror_ids_sync(session, ids: List[int]) -> None:
+    """Delete SuggestionsMirror rows by id (bound params, one per row)."""
+    for row_id in ids:
+        session.execute(
+            text("DELETE FROM suggestionsmirror WHERE id = :id"),
+            {"id": row_id},
+        )
+
+
+def _delete_mirror_rows_for_song_sync(target_key: Tuple[str, str]) -> List[str]:
+    """Delete every mirror row whose song key == ``target_key`` (any album,
+    including the rated track itself). Returns their plex_rating_keys."""
+    with Session(get_engine()) as session:
+        rows = _read_mirror_rows_with_song_sync(session)
+        matched = [
+            (row_id, rk) for row_id, rk, artist, title in rows
+            if song_key(artist, title) == target_key
+        ]
+        if not matched:
+            return []
+        _delete_mirror_ids_sync(session, [row_id for row_id, _ in matched])
+        session.commit()
+    return [rk for _, rk in matched]
+
+
+def _delete_mirror_song_violations_sync() -> Tuple[List[str], int, int]:
+    """D-11 — remove mirror rows whose song is rated anywhere, and duplicate
+    song copies (oldest ``(added_at, id)`` kept). Returns
+    ``(removed_rating_keys, rated_count, dup_count)``."""
+    rated_keys = read_rated_song_keys_sync()
+    with Session(get_engine()) as session:
+        rows = _read_mirror_rows_with_song_sync(session)
+        seen: set = set()
+        remove_ids: List[int] = []
+        removed_keys: List[str] = []
+        rated_count = 0
+        dup_count = 0
+        for row_id, rk, artist, title in rows:
+            key = song_key(artist, title)
+            if key in rated_keys:
+                rated_count += 1
+            elif key in seen:
+                dup_count += 1
+            else:
+                seen.add(key)
+                continue
+            remove_ids.append(row_id)
+            removed_keys.append(rk)
+        if remove_ids:
+            _delete_mirror_ids_sync(session, remove_ids)
+            session.commit()
+    return removed_keys, rated_count, dup_count
+
+
+async def _push_removals_to_suggestions_plex(
+    rating_keys: List[str], context: str,
+) -> int:
+    """Best-effort removal of ``rating_keys`` from the managed Suggestions
+    Plex playlist. NEVER raises — DB state is authoritative and the weekly
+    prune reconciles Plex. Returns the playlist size after removal, or 0
+    when skipped / failed. The Plex token is never logged."""
+    if not rating_keys:
+        return 0
+    try:
+        mp = await asyncio.to_thread(_find_suggestions_managed_playlist_sync)
+        if mp is None or not mp.plex_rating_key:
+            logger.warning(
+                "Suggestions %s: no materialized Suggestions playlist; "
+                "removed %d rows from DB only, Plex push skipped",
+                context, len(rating_keys),
+            )
+            return 0
+        plex_url, plex_token = await asyncio.to_thread(_read_plex_creds_sync)
+        return await remove_tracks_from_suggestions_playlist(
+            plex_url, plex_token, mp.plex_rating_key, rating_keys,
+        )
+    except Exception as exc:
+        # NotFound canonical idiom — same as the Phase 8.3 migration.
+        err_str = (type(exc).__name__ + " " + str(exc)).lower()
+        try:
+            from plexapi import exceptions as _plexex
+            is_plex_not_found = isinstance(exc, _plexex.NotFound)
+        except Exception:  # pragma: no cover - plexapi always installed
+            is_plex_not_found = False
+        is_not_found = (
+            is_plex_not_found
+            or "notfound" in err_str
+            or "not found" in err_str
+            or "404" in err_str
+        )
+        if is_not_found:
+            logger.warning(
+                "Suggestions %s: Plex playlist NotFound while removing %d "
+                "tracks; DB state authoritative",
+                context, len(rating_keys),
+            )
+        else:
+            logger.exception(
+                "Suggestions %s: Plex remove of %d tracks failed; DB state "
+                "authoritative",
+                context, len(rating_keys),
+            )
+        return 0
+
+
+async def remove_rated_song_from_queue(plex_rating_key: str) -> int:
+    """Phase 10 SUGG-17 / D-10 — the user rated ``plex_rating_key``: evict
+    every queued copy of that song (any album, including the rated track
+    itself) from SuggestionsMirror and the Suggestions Plex playlist, then
+    refill via the deficit gate. Returns the number of rows removed."""
+    if not plex_rating_key:
+        return 0
+    key = await asyncio.to_thread(
+        _read_song_key_for_rating_key_sync, plex_rating_key,
+    )
+    if key is None:
+        return 0
+    removed = await asyncio.to_thread(_delete_mirror_rows_for_song_sync, key)
+    if not removed:
+        return 0
+    await _push_removals_to_suggestions_plex(removed, "rating-hook")
+    await maybe_schedule_refill()
+    logger.info(
+        "Rated rk=%s: removed %d queued copies of the song from Suggestions",
+        plex_rating_key, len(removed),
+    )
+    return len(removed)
+
+
+async def run_phase_10_suggestions_song_dedupe() -> None:
+    """Phase 10 SUGG-18 / D-11 — lifespan one-shot. Gated by
+    ``MigrationLog(phase_id='10-suggestions-song-dedupe')``.
+
+    Removes queued rows whose song is rated on any album and duplicate song
+    copies (keeps the oldest). Same shape as
+    :func:`run_phase_08_3_trim_suggestions_mirror_to_target`: a DB failure
+    leaves ``completed_at`` NULL so the next boot retries; the Plex push is
+    best-effort and never blocks the success stamp. No refill here — the
+    next play / weekly tick refills via the deficit gate.
+    """
+    existing = await asyncio.to_thread(
+        _read_migration_log_sync, PHASE_10_SONG_DEDUPE_MIGRATION_ID,
+    )
+    if existing is not None and existing.completed_at is not None:
+        logger.info(
+            "Phase 10 song-dedupe migration already complete "
+            "(completed_at=%s); skipping.",
+            existing.completed_at,
+        )
+        return
+
+    # In-flight marker — the except below leaves this NULL → retry next boot.
+    await asyncio.to_thread(
+        _upsert_migration_log_sync, PHASE_10_SONG_DEDUPE_MIGRATION_ID, None,
+    )
+
+    try:
+        removed, rated_n, dup_n = await asyncio.to_thread(
+            _delete_mirror_song_violations_sync,
+        )
+        # Cannot raise — Plex failure never blocks the stamp.
+        plex_removed = await _push_removals_to_suggestions_plex(
+            removed, "phase-10-dedupe",
+        )
+    except Exception:
+        logger.exception(
+            "Phase 10 song-dedupe migration failed; will retry on next boot"
+        )
+        return
+
+    await asyncio.to_thread(
+        _upsert_migration_log_sync,
+        PHASE_10_SONG_DEDUPE_MIGRATION_ID,
+        datetime.now(timezone.utc).isoformat(),
+    )
+    logger.info(
+        "Phase 10 song-dedupe migration complete: removed %d rated-song "
+        "rows, %d duplicate copies (plex_size_after=%d)",
+        rated_n, dup_n, plex_removed,
     )
 
 
