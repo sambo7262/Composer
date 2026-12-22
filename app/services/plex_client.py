@@ -37,10 +37,31 @@ def _map_track(t) -> dict:
         "last_viewed_at": last_viewed.isoformat() if last_viewed else None,
         "view_count": getattr(t, "viewCount", 0) or 0,
         # Phase 10 (SYNC-05, D-01): Plex ratingCount (Last.fm listeners) and
-        # skipCount. Defensive getattr — NULL means "no signal" (D-05).
-        "rating_count": getattr(t, "ratingCount", None),
-        "skip_count": getattr(t, "skipCount", None),
+        # skipCount. Read from the raw XML so an absent attribute does NOT
+        # trigger PlexAPI's per-track auto-reload (review WR-02). NULL means
+        # "no signal" (D-05).
+        "rating_count": _raw_int_attr(t, "ratingCount"),
+        "skip_count": _raw_int_attr(t, "skipCount"),
     }
+
+
+def _raw_int_attr(t, name: str) -> Optional[int]:
+    """Read an int attribute without PlexAPI's reload-on-None behaviour.
+
+    Uses the listing XML element (``t._data``) when present; falls back to
+    plain getattr for test doubles that don't carry ``_data``.
+    """
+    attrib = getattr(getattr(t, "_data", None), "attrib", None)
+    if isinstance(attrib, dict):
+        raw = attrib.get(name)
+    else:
+        raw = getattr(t, name, None)
+    if raw is None or raw == "":
+        return None
+    try:
+        return int(raw)
+    except (TypeError, ValueError):
+        return None
 
 
 async def get_library_tracks(
@@ -62,7 +83,10 @@ async def get_library_tracks(
         container_start=container_start,
         container_size=container_size,
     )
-    return [_map_track(t) for t in tracks], total
+    # Map in the worker thread: attribute access on PlexAPI objects can issue
+    # blocking HTTP reloads, which must never run on the event loop.
+    mapped = await asyncio.to_thread(lambda: [_map_track(t) for t in tracks])
+    return mapped, total
 
 
 async def get_tracks_since(
@@ -83,7 +107,8 @@ async def get_tracks_since(
         section.searchTracks,
         filters={"addedAt>>": date_only},
     )
-    return [_map_track(t) for t in tracks], len(tracks)
+    mapped = await asyncio.to_thread(lambda: [_map_track(t) for t in tracks])
+    return mapped, len(tracks)
 
 
 async def test_plex_connection(url: str, token: str) -> dict:

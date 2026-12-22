@@ -1413,20 +1413,29 @@ async def refill_mirror_sql(
         chosen_ids.update(p["track_id"] for p in chosen)
         picks.extend(chosen)
 
-    # Bounded second pass (exactly one, no new queries): when a vibe's pool
-    # was empty or exhausted, its share is filled from the other vibes'
-    # already-fetched pools, heaviest vibe first. Shares the same
-    # song_keys_taken / artist_counts / chosen_ids so dedupe, per-artist cap
-    # and no-repeat still hold.
+    # Bounded second pass (exactly one): when a vibe's pool was empty or
+    # exhausted, its share is filled from the other ACTIVE vibes' pools,
+    # heaviest vibe first. Vibes allocated 0 picks in the first pass (common
+    # on a deficit-1 play refill) are fetched lazily here — otherwise a single
+    # empty heaviest vibe would leave the queue short forever (review CR-01).
+    # Shares the same song_keys_taken / artist_counts / chosen_ids so dedupe,
+    # per-artist cap and no-repeat still hold.
     if len(picks) < deficit:
         remaining = deficit - len(picks)
-        weight_by_vid = dict(weights)
-        for vid in sorted(
-            filtered_pools, key=lambda v: weight_by_vid.get(v, 0.0),
-            reverse=True,
-        ):
+        for vid, _share in sorted(weights, key=lambda w: w[1], reverse=True):
             if remaining <= 0:
                 break
+            if vid not in filtered_pools:
+                raw_pool = await asyncio.to_thread(
+                    _read_top_n_unrated_for_vibe_sync, vid, TOP_N_PER_VIBE,
+                )
+                fetched = [
+                    p for p in raw_pool
+                    if song_key(p.get("artist"), p.get("title"))
+                    not in rated_keys
+                ]
+                rated_excluded += len(raw_pool) - len(fetched)
+                filtered_pools[vid] = fetched
             pool = [
                 p for p in filtered_pools[vid]
                 if p["track_id"] not in chosen_ids
@@ -2030,12 +2039,12 @@ async def run_phase_10_suggestions_song_dedupe() -> None:
         )
         return
 
-    # In-flight marker — the except below leaves this NULL → retry next boot.
-    await asyncio.to_thread(
-        _upsert_migration_log_sync, PHASE_10_SONG_DEDUPE_MIGRATION_ID, None,
-    )
-
     try:
+        # In-flight marker — inside the try so a DB error here can never
+        # abort app startup (review WR-03); completed_at stays NULL → retry.
+        await asyncio.to_thread(
+            _upsert_migration_log_sync, PHASE_10_SONG_DEDUPE_MIGRATION_ID, None,
+        )
         removed, rated_n, dup_n = await asyncio.to_thread(
             _delete_mirror_song_violations_sync,
         )

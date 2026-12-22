@@ -7,6 +7,20 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 
+
+def _queued_then_run(*queued):
+    """to_thread double: return queued values for the PlexServer /
+    sectionByID / searchTracks calls, then actually run any later callable
+    (the in-thread _map_track list build added by Phase 10 review WR-02)."""
+    values = list(queued)
+
+    def _side_effect(func, *args, **kwargs):
+        if values:
+            return values.pop(0)
+        return func(*args, **kwargs)
+
+    return _side_effect
+
 class TestGetLibraryTracks:
     """Tests for plex_client.get_library_tracks."""
 
@@ -41,11 +55,11 @@ class TestGetLibraryTracks:
             result = func(*args, **kwargs) if callable(func) else func
             return result
 
-        mock_to_thread.side_effect = [
+        mock_to_thread.side_effect = _queued_then_run(
             mock_plex,  # PlexServer
             mock_section,  # sectionByID
             [mock_track],  # searchTracks
-        ]
+        )
 
         result = asyncio.get_event_loop().run_until_complete(
             get_library_tracks("http://plex:32400", "token", "1")
@@ -71,7 +85,7 @@ class TestGetLibraryTracks:
         mock_section.totalSize = 0
         mock_plex = MagicMock()
 
-        mock_to_thread.side_effect = [mock_plex, mock_section, []]
+        mock_to_thread.side_effect = _queued_then_run(mock_plex, mock_section, [])
 
         asyncio.get_event_loop().run_until_complete(
             get_library_tracks("http://plex:32400", "token", "1")
@@ -103,7 +117,7 @@ class TestGetTracksSince:
         mock_track.addedAt = datetime(2024, 6, 1)
         mock_track.updatedAt = None
 
-        mock_to_thread.side_effect = [mock_plex, mock_section, [mock_track]]
+        mock_to_thread.side_effect = _queued_then_run(mock_plex, mock_section, [mock_track])
 
         tracks, count = asyncio.get_event_loop().run_until_complete(
             get_tracks_since("http://plex:32400", "token", "1", "2024-05-01")

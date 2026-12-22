@@ -360,6 +360,32 @@ class TestRefillSecondPass:
         assert set(ids) <= b_ids
         assert vb.id  # vibe B existed
 
+    def test_deficit_one_heaviest_vibe_empty_fills_from_unallocated_vibe(self, db):
+        """Review CR-01: a play refill (deficit 1) allocates its single slot
+        to the heaviest vibe. If that vibe's pool is empty, the second pass
+        must lazily fetch vibes that got 0 allocation, not write 0 picks."""
+        from app.services.suggestions_service import refill_mirror_sql
+
+        _managed(db)
+        va = _vibe(db, "A", centroid=False)  # heavy, empty unrated pool
+        for i in range(10):
+            t = _track(db, f"ra{i}", f"RA{i}", f"Rated A {i}", user_rating=10.0)
+            _member(db, t.id, va.id)
+        _setup_vibe_with_member(db, "B")  # light, has candidates
+        for i in range(39):
+            t = _track(db, f"m{i}", f"Queued {i}", f"Queued {i}")
+            _mirror(db, t.id, position=i)
+        b_ids = set()
+        for i in range(10):
+            t = _track(db, f"u{i}", f"Artist {i}", f"Unrated {i}")
+            b_ids.add(t.id)
+
+        result = _run_async(refill_mirror_sql(target=40))
+
+        assert result.picks_made == 1
+        assert len(_mirror_track_ids(db)) == 40
+        assert set(_mirror_track_ids(db)) & b_ids
+
     def test_warns_when_pools_exhausted(self, db, caplog):
         from app.services.suggestions_service import refill_mirror_sql
 

@@ -159,10 +159,16 @@ def _recompute_artist_popularity_rank_sync() -> Dict[str, int]:
         cursor.execute(
             "SELECT ROW_NUMBER() OVER ("
             "PARTITION BY composer_artist_key(artist) "
-            "ORDER BY rating_count DESC, id ASC) AS rnk, id "
+            "ORDER BY rating_count DESC, id ASC) AS rnk, id, "
+            "artist_popularity_rank "
             "FROM track WHERE rating_count IS NOT NULL"
         )
-        rows = [(int(r[0]), int(r[1])) for r in cursor.fetchall()]
+        # Only write ranks that changed — avoids rewriting ~10k rows under
+        # the SQLite write lock on every sync (review WR-05).
+        rows = [
+            (int(r[0]), int(r[1])) for r in cursor.fetchall()
+            if r[2] is None or int(r[2]) != int(r[0])
+        ]
         cursor.executemany(
             "UPDATE track SET artist_popularity_rank = ? WHERE id = ?", rows
         )
