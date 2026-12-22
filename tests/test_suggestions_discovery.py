@@ -262,28 +262,29 @@ class TestDiscoveryServiceStatus:
 
 
 class TestComputeAdaptivePickCount:
-    """Phase 7.1 D-A3 — pure function mapping plays to 3-7 picks."""
+    """Phase 7.1 D-A3 — pure function mapping plays to picks. Phase 10
+    D-13 scaled the range x4/3 to 4-9 for the 40-track target."""
 
-    def test_light_listening_returns_3(self):
+    def test_light_listening_returns_4(self):
         from app.services.suggestions_discovery import (
             compute_adaptive_pick_count,
         )
-        assert compute_adaptive_pick_count(0) == 3
-        assert compute_adaptive_pick_count(10) == 3
+        assert compute_adaptive_pick_count(0) == 4
+        assert compute_adaptive_pick_count(10) == 4
 
-    def test_medium_listening_returns_5(self):
+    def test_medium_listening_returns_7(self):
         from app.services.suggestions_discovery import (
             compute_adaptive_pick_count,
         )
-        assert compute_adaptive_pick_count(11) == 5
-        assert compute_adaptive_pick_count(25) == 5
+        assert compute_adaptive_pick_count(11) == 7
+        assert compute_adaptive_pick_count(25) == 7
 
-    def test_heavy_listening_returns_7(self):
+    def test_heavy_listening_returns_9(self):
         from app.services.suggestions_discovery import (
             compute_adaptive_pick_count,
         )
-        assert compute_adaptive_pick_count(26) == 7
-        assert compute_adaptive_pick_count(100) == 7
+        assert compute_adaptive_pick_count(26) == 9
+        assert compute_adaptive_pick_count(100) == 9
 
 
 # ---------------------------------------------------------------------------
@@ -639,7 +640,7 @@ class TestDiscoveryConstants:
         from app.services.suggestions_discovery import (
             WEEKLY_DISCOVERY_PICKS_RANGE,
         )
-        assert WEEKLY_DISCOVERY_PICKS_RANGE == (3, 7)
+        assert WEEKLY_DISCOVERY_PICKS_RANGE == (4, 9)
 
     def test_discovery_max_tokens_floor_constant(self):
         from app.services.suggestions_discovery import (
@@ -921,8 +922,8 @@ class TestDiscoveryCallWeekly:
         assert kwargs["purpose"] == "discovery_weekly"
         assert kwargs["max_tokens"] == DISCOVERY_MAX_TOKENS_FLOOR
         assert kwargs["response_model"] is DiscoveryPicksResponse
-        # User prompt mentions "exactly 5" picks (15 plays → 5 picks).
-        assert "exactly 5" in kwargs["user_prompt"]
+        # User prompt mentions "exactly 7" picks (15 plays → 7 picks).
+        assert "exactly 7" in kwargs["user_prompt"]
 
     def test_discovery_call_weekly_writes_picks_to_mirror_with_rationale(
         self, db_with_phase7, monkeypatch,
@@ -1530,21 +1531,24 @@ class TestDiscoveryCallWeeklyPlexPushAndCap:
         expected_keys = [f"cand-{i}" for i in range(3)]
         assert pushed_keys == expected_keys
 
-        # Mirror was below target (10 < 30), so no eviction → remove not
+        # Mirror was below target (10 < TARGET), so no eviction → remove not
         # called (or called with empty list — we don't care which here;
         # the dedicated below-target test pins that behavior).
 
     def test_discovery_evicts_oldest_when_mirror_at_target(
         self, db_with_phase7, monkeypatch,
     ):
-        """Bug B fix: with mirror EXACTLY at target (30 rows) and 3 new
-        picks incoming, evict_count = 30 + 3 - 30 = 3. Post-run mirror
-        size stays at 30; the 3 OLDEST rating keys are passed to the
-        Plex remove helper.
+        """Bug B fix: with mirror EXACTLY at SUGGESTIONS_TARGET_SIZE and 3
+        new picks incoming, evict_count = TARGET + 3 - TARGET = 3. Post-run
+        mirror size stays at TARGET; the 3 OLDEST rating keys are passed
+        to the Plex remove helper.
         """
         from unittest.mock import AsyncMock, MagicMock
         from app.services import suggestions_discovery
-        from app.services.suggestions_service import _count_mirror_rows_sync
+        from app.services.suggestions_service import (
+            SUGGESTIONS_TARGET_SIZE,
+            _count_mirror_rows_sync,
+        )
         from app.services.suggestions_discovery import (
             DiscoveryPick, DiscoveryPicksResponse, discovery_call_weekly,
         )
@@ -1559,10 +1563,10 @@ class TestDiscoveryCallWeeklyPlexPushAndCap:
         _seed_plex_creds_for_discovery(db_with_phase7)
         # Mirror exactly at target.
         seed_rks = _seed_mirror_rows(
-            db_with_phase7, count=30,
+            db_with_phase7, count=SUGGESTIONS_TARGET_SIZE,
             base_added_at="2025-01-01T00:00:00+00:00",
         )
-        assert _count_mirror_rows_sync() == 30
+        assert _count_mirror_rows_sync() == SUGGESTIONS_TARGET_SIZE
 
         picks = [
             DiscoveryPick(track_id=env["track_ids"][i],
@@ -1594,7 +1598,7 @@ class TestDiscoveryCallWeeklyPlexPushAndCap:
         _run_async(discovery_call_weekly())
 
         # Mirror remains at target.
-        assert _count_mirror_rows_sync() == 30
+        assert _count_mirror_rows_sync() == SUGGESTIONS_TARGET_SIZE
 
         # Plex remove called with the 3 oldest rating keys (seed-rk-000,
         # seed-rk-001, seed-rk-002).
@@ -1608,14 +1612,18 @@ class TestDiscoveryCallWeeklyPlexPushAndCap:
     def test_discovery_evicts_overflow_when_mirror_above_target(
         self, db_with_phase7, monkeypatch,
     ):
-        """Bug B accumulated case: mirror at 40 rows (Bug A's pre-fix
-        inflation), 5 new picks incoming → evict_count = 40 + 5 - 30 = 15.
-        Post-run mirror size collapses to 30; the 15 oldest rating keys
-        are removed from Plex.
+        """Bug B accumulated case: mirror at TARGET + 10 rows (Bug A's
+        pre-fix inflation), 5 new picks incoming → evict_count =
+        (TARGET + 10) + 5 - TARGET = 15. Post-run mirror size collapses to
+        SUGGESTIONS_TARGET_SIZE; the 15 oldest rating keys are removed
+        from Plex.
         """
         from unittest.mock import AsyncMock, MagicMock
         from app.services import suggestions_discovery
-        from app.services.suggestions_service import _count_mirror_rows_sync
+        from app.services.suggestions_service import (
+            SUGGESTIONS_TARGET_SIZE,
+            _count_mirror_rows_sync,
+        )
         from app.services.suggestions_discovery import (
             DiscoveryPick, DiscoveryPicksResponse, discovery_call_weekly,
         )
@@ -1629,10 +1637,10 @@ class TestDiscoveryCallWeeklyPlexPushAndCap:
         )
         _seed_plex_creds_for_discovery(db_with_phase7)
         seed_rks = _seed_mirror_rows(
-            db_with_phase7, count=40,
+            db_with_phase7, count=SUGGESTIONS_TARGET_SIZE + 10,
             base_added_at="2025-01-01T00:00:00+00:00",
         )
-        assert _count_mirror_rows_sync() == 40
+        assert _count_mirror_rows_sync() == SUGGESTIONS_TARGET_SIZE + 10
 
         picks = [
             DiscoveryPick(track_id=env["track_ids"][i],
@@ -1663,7 +1671,7 @@ class TestDiscoveryCallWeeklyPlexPushAndCap:
 
         _run_async(discovery_call_weekly())
 
-        assert _count_mirror_rows_sync() == 30
+        assert _count_mirror_rows_sync() == SUGGESTIONS_TARGET_SIZE
 
         assert remove_mock.await_count == 1
         evicted_keys = remove_mock.await_args.args[3]
@@ -1673,7 +1681,7 @@ class TestDiscoveryCallWeeklyPlexPushAndCap:
     def test_discovery_does_not_evict_when_mirror_below_target(
         self, db_with_phase7, monkeypatch,
     ):
-        """Mirror below target (20 rows + 5 new picks = 25 < 30): no
+        """Mirror below target (20 rows + 5 new picks = 25 < TARGET): no
         eviction. Post-run mirror size = 25; Plex remove helper is NOT
         called (or called with empty list — we assert NOT-called for
         a clean signal).

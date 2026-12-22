@@ -63,9 +63,16 @@ from app.services.llm_cost_breaker import (
 # (mirrors the test pattern already used for AnthropicClient and
 # check_or_raise above).
 from app.services.plex_playlist_service import update_playlist_items
+from app.services.song_key import (
+    read_mirror_song_keys_sync,
+    read_rated_song_keys_sync,
+    song_key,
+)
 from app.services.suggestions_service import (
+    SUGGESTIONS_SKIP_MIN,
     SUGGESTIONS_TARGET_SIZE,
     _count_mirror_rows_sync,
+    _count_skip_excluded_tracks_sync,
     _evict_oldest_mirror_rows_sync,
     _find_suggestions_managed_playlist_sync,
     _materialize_suggestions_plex_playlist,
@@ -91,7 +98,8 @@ DISCOVERY_UNPLAYED_DAYS = 90
 # D-A3 — adaptive pick count bounds. ``compute_adaptive_pick_count`` maps
 # ``plays_since_last_discovery`` to an int in this closed range. Tunable
 # post-deploy if heavy/light listening week heuristics need adjustment.
-WEEKLY_DISCOVERY_PICKS_RANGE = (3, 7)
+# Phase 10 D-13: scaled x4/3 from (3, 7) with the 30 -> 40 queue target.
+WEEKLY_DISCOVERY_PICKS_RANGE = (4, 9)
 
 # SUGG-14 — defensive max_tokens floor for the weekly discovery LLM call.
 # Sized generously so structured DiscoveryPicksResponse JSON for 7 picks +
@@ -304,20 +312,20 @@ async def read_discovery_state() -> DiscoveryState:
 
 
 def compute_adaptive_pick_count(plays_since_last_discovery: int) -> int:
-    """D-A3 — heavy listening week -> more discovery (up to 7); light
-    week -> fewer (down to 3). Pure function. Plan 02 calls this with the
+    """D-A3 — heavy listening week -> more discovery (up to 9); light
+    week -> fewer (down to 4). Pure function. Plan 02 calls this with the
     DiscoveryState counter to size the weekly LLM call.
 
-    Mapping (CONTEXT.md draft, tunable post-deploy):
-      0-10 plays  -> 3 picks
-      11-25 plays -> 5 picks
-      26+ plays   -> 7 picks
+    Mapping (Phase 10 D-13, scaled x4/3 for the 40-track target):
+      0-10 plays  -> 4 picks  (WEEKLY_DISCOVERY_PICKS_RANGE[0])
+      11-25 plays -> 7 picks
+      26+ plays   -> 9 picks  (WEEKLY_DISCOVERY_PICKS_RANGE[1])
     """
     if plays_since_last_discovery <= 10:
-        return 3
+        return WEEKLY_DISCOVERY_PICKS_RANGE[0]
     if plays_since_last_discovery <= 25:
-        return 5
-    return 7
+        return 7
+    return WEEKLY_DISCOVERY_PICKS_RANGE[1]
 
 
 # ---------------------------------------------------------------------------
@@ -333,6 +341,17 @@ def _read_discovery_eligible_sync(
     days, MINUS tracks currently in :class:`SuggestionsMirror`, MINUS hard
     negatives (track + artist with ``recovery_pending=True``), MINUS tracks
     surfaced within the 14-day SuggestionHistory window.
+
+    Phase 10 exclusions (applied before the artist-spread sample):
+      - SUGG-19 / D-12 (SQL): skip-heavy tracks, ``skip_count >=
+        SUGGESTIONS_SKIP_MIN`` AND ``skip_count >= view_count``; NULL
+        skip_count never excludes.
+      - SUGG-15 / D-07 (Python): any track whose :func:`song_key` is rated
+        (``user_rating > 0``) on any album — including the rated track
+        itself.
+      - SUGG-16 / D-09 (Python): any track whose song key matches a mirror
+        row's song, and every copy of a song after the first in SQL order.
+    One INFO log line per call reports the excluded counts.
 
     Returns dicts with ``track_id``, ``plex_rating_key``, ``title``,
     ``artist``, ``last_viewed_at`` — enough for the LLM user prompt + post-
@@ -394,6 +413,11 @@ def _read_discovery_eligible_sync(
                     SELECT track_id FROM suggestionhistory
                     WHERE surfaced_at >= :fourteen_days_ago
                 )
+                AND NOT (
+                    t.skip_count IS NOT NULL
+                    AND t.skip_count >= :skip_min
+                    AND t.skip_count >= COALESCE(t.view_count, 0)
+                )
                 ORDER BY
                     CASE WHEN t.last_viewed_at IS NULL THEN 0 ELSE 1 END,
                     t.last_viewed_at ASC,
@@ -404,20 +428,51 @@ def _read_discovery_eligible_sync(
             {
                 "cutoff": cutoff,
                 "fourteen_days_ago": fourteen_days_ago,
+                "skip_min": SUGGESTIONS_SKIP_MIN,
                 "scan_limit": max(limit, DISCOVERY_SCAN_LIMIT),
             },
         ).all()
-        candidates = [
-            {
-                "track_id": int(r[0]),
-                "plex_rating_key": r[1],
-                "title": r[2],
-                "artist": r[3],
-                "last_viewed_at": r[4],
-            }
-            for r in rows
-        ]
-        return _artist_spread_sample(candidates, limit)
+    scanned = [
+        {
+            "track_id": int(r[0]),
+            "plex_rating_key": r[1],
+            "title": r[2],
+            "artist": r[3],
+            "last_viewed_at": r[4],
+        }
+        for r in rows
+    ]
+
+    # Phase 10 D-07/D-08/D-09 — song-level filters in Python (casefold, not
+    # SQLite lower()). This function already runs in a worker thread, so the
+    # sync loaders are called directly. DISCOVERY_SCAN_LIMIT (5000) leaves
+    # ample headroom over DISCOVERY_CANDIDATE_LIMIT (200) after filtering.
+    rated_keys = read_rated_song_keys_sync()
+    mirror_keys = read_mirror_song_keys_sync()
+    seen: set = set()
+    candidates = []
+    rated_excluded = 0
+    mirror_dup_excluded = 0
+    for c in scanned:
+        key = song_key(c["artist"], c["title"])
+        if key in rated_keys:
+            rated_excluded += 1
+            continue
+        if key in mirror_keys or key in seen:
+            mirror_dup_excluded += 1
+            continue
+        seen.add(key)
+        candidates.append(c)
+
+    skip_excluded = _count_skip_excluded_tracks_sync()
+    logger.info(
+        "discovery eligible pool: scanned=%d rated-song excluded=%d "
+        "mirror/dup excluded=%d skip excluded=%d (unrated library-wide) "
+        "kept=%d",
+        len(scanned), rated_excluded, mirror_dup_excluded, skip_excluded,
+        len(candidates),
+    )
+    return _artist_spread_sample(candidates, limit)
 
 
 def _artist_spread_sample(
@@ -965,7 +1020,7 @@ async def discovery_call_weekly() -> None:
             # ----------------------------------------------------------------
             # 260517-nkt Part 2 (Bug B fix) — cap mirror BEFORE write.
             # Compute the eviction count so post-write count holds at
-            # SUGGESTIONS_TARGET_SIZE (30). When the mirror is already
+            # SUGGESTIONS_TARGET_SIZE. When the mirror is already
             # below target, evict_count == 0 and the helper is a guarded
             # noop (returns []).
             # ----------------------------------------------------------------

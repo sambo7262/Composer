@@ -402,3 +402,114 @@ class TestRefillFilterLog:
         assert len(lines) == 1
         assert "rated-song excluded=2" in lines[0]
         assert "skip excluded=1" in lines[0]
+
+
+# ---------------------------------------------------------------------------
+# Discovery pool filters (SUGG-15 / SUGG-16 / SUGG-19) + picks range (SUGG-20)
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def db_discovery(db, test_engine):
+    """Discovery reads negativesignal / suggestionhistory tables too."""
+    from app.models.suggestions import (  # noqa: F401
+        NegativeSignal,
+        RefillTriggerLog,
+        SuggestionHistory,
+    )
+
+    SQLModel.metadata.create_all(test_engine)
+    return db
+
+
+class TestDiscoveryEligibleFilters:
+    def test_excludes_rated_song_on_any_album(self, db_discovery):
+        from app.services.suggestions_discovery import _read_discovery_eligible_sync
+
+        db = db_discovery
+        rated = _track(db, "r1", "A", "Song", user_rating=10.0, album="Album 1")
+        copy = _track(db, "u1", "a", " song", album="Best Of")
+        ok = _track(db, "u2", "B", "Other")
+
+        ids = {c["track_id"] for c in _read_discovery_eligible_sync()}
+        assert rated.id not in ids
+        assert copy.id not in ids
+        assert ok.id in ids
+
+    def test_excludes_mirror_song_copies(self, db_discovery):
+        from app.services.suggestions_discovery import _read_discovery_eligible_sync
+
+        db = db_discovery
+        queued = _track(db, "q1", "A", "Song", album="Album 1")
+        _mirror(db, queued.id)
+        copy = _track(db, "q2", "A", "Song", album="Best Of")
+        ok = _track(db, "u2", "B", "Other")
+
+        ids = {c["track_id"] for c in _read_discovery_eligible_sync()}
+        assert queued.id not in ids
+        assert copy.id not in ids
+        assert ok.id in ids
+
+    def test_keeps_only_first_copy_in_pool(self, db_discovery):
+        from app.services.suggestions_discovery import _read_discovery_eligible_sync
+
+        db = db_discovery
+        first = _track(db, "c1", "A", "Song", album="Album 1")
+        second = _track(db, "c2", "A", "Song", album="Best Of")
+
+        ids = {c["track_id"] for c in _read_discovery_eligible_sync()}
+        assert first.id in ids
+        assert second.id not in ids
+
+    def test_skip_filter(self, db_discovery):
+        from app.services.suggestions_discovery import _read_discovery_eligible_sync
+
+        db = db_discovery
+        skipped = _track(db, "s1", "A", "S1", skip_count=3, view_count=1)
+        null_skip = _track(db, "s2", "B", "S2", skip_count=None)
+        played_more = _track(db, "s3", "C", "S3", skip_count=2, view_count=5)
+
+        ids = {c["track_id"] for c in _read_discovery_eligible_sync()}
+        assert skipped.id not in ids
+        assert null_skip.id in ids
+        assert played_more.id in ids
+
+    def test_logs_one_filter_line(self, db_discovery, caplog):
+        from app.services.suggestions_discovery import _read_discovery_eligible_sync
+
+        db = db_discovery
+        _track(db, "r1", "A", "Song", user_rating=10.0)
+        _track(db, "u1", "A", "Song", album="Best Of")
+        _track(db, "s1", "B", "Skip", skip_count=4, view_count=0)
+        _track(db, "c1", "C", "Dup", album="1")
+        _track(db, "c2", "C", "Dup", album="2")
+        _track(db, "ok", "D", "Fine")
+
+        with caplog.at_level(logging.INFO, logger="app.services.suggestions_discovery"):
+            pool = _read_discovery_eligible_sync()
+
+        lines = [
+            r.getMessage() for r in caplog.records
+            if "rated-song excluded=" in r.getMessage()
+        ]
+        assert len(lines) == 1
+        assert "rated-song excluded=2" in lines[0]
+        assert "mirror/dup excluded=1" in lines[0]
+        assert "skip excluded=1" in lines[0]
+        assert f"kept={len(pool)}" in lines[0]
+
+
+class TestDiscoveryPicksRange:
+    def test_range_constant(self):
+        from app.services.suggestions_discovery import WEEKLY_DISCOVERY_PICKS_RANGE
+
+        assert WEEKLY_DISCOVERY_PICKS_RANGE == (4, 9)
+
+    @pytest.mark.parametrize(
+        "plays,expected",
+        [(0, 4), (10, 4), (11, 7), (25, 7), (26, 9), (500, 9)],
+    )
+    def test_adaptive_pick_count(self, plays, expected):
+        from app.services.suggestions_discovery import compute_adaptive_pick_count
+
+        assert compute_adaptive_pick_count(plays) == expected
