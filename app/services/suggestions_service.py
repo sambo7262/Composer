@@ -64,6 +64,11 @@ from sqlmodel import Session, select
 from app.database import get_engine
 from app.models.vibe import ManagedPlaylist, MigrationLog
 from app.services.plex_playlist_service import update_playlist_items
+from app.services.song_key import (
+    read_mirror_song_keys_sync,
+    read_rated_song_keys_sync,
+    song_key,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -72,7 +77,10 @@ logger = logging.getLogger(__name__)
 # vibe_service._slot_track_inner.
 _STD_FLOOR = 1e-6
 
-SUGGESTIONS_TARGET_SIZE = 30  # SUGG-01 default (configurable in later plan)
+SUGGESTIONS_TARGET_SIZE = 40  # v2.1 SUGG-20 (was 30)
+# SUGG-19 / D-12: exclude unrated tracks with skip_count >= this AND
+# skip_count >= view_count; NULL skip_count never excludes.
+SUGGESTIONS_SKIP_MIN = 2
 SUGGESTIONS_PLAYLIST_NAME = "Composer · Suggestions"  # Phase 6 D-25 namespace
 PHASE_07_MIGRATION_ID = "7.0-suggestions-bootstrap"
 # QUICK FIX (260517-p2b) — Phase 8.3 one-shot lifespan trim of pre-existing
@@ -934,7 +942,11 @@ def _read_top_n_unrated_for_vibe_sync(
 
     Exclusion lists mirror the rated helper: mirror dupes,
     ``hard_track`` / ``hard_artist`` negatives with recovery_pending,
-    and the 14-day SuggestionHistory window.
+    and the 14-day SuggestionHistory window. Phase 10 (SUGG-19 / D-12):
+    skip-heavy tracks (``skip_count >= SUGGESTIONS_SKIP_MIN`` AND
+    ``skip_count >= view_count``) are excluded too; NULL skip_count never
+    excludes. Rated-song (any album) exclusion happens in Python in
+    :func:`refill_mirror_sql` (D-07).
     """
     fourteen_days_ago = (
         datetime.now(timezone.utc) - timedelta(days=SUGGESTIONS_TRACK_REPEAT_DAYS)
@@ -1012,6 +1024,11 @@ def _read_top_n_unrated_for_vibe_sync(
                       SELECT track_id FROM suggestionhistory
                       WHERE surfaced_at >= :fourteen_days_ago
                   )
+                  AND NOT (
+                      t.skip_count IS NOT NULL
+                      AND t.skip_count >= :skip_min
+                      AND t.skip_count >= COALESCE(t.view_count, 0)
+                  )
                 ORDER BY dist_sq ASC
                 LIMIT :n
                 """
@@ -1024,6 +1041,7 @@ def _read_top_n_unrated_for_vibe_sync(
                 "cn_e": float(cn_e), "cn_t": float(cn_t),
                 "cn_d": float(cn_d), "cn_v": float(cn_v),
                 "fourteen_days_ago": fourteen_days_ago,
+                "skip_min": SUGGESTIONS_SKIP_MIN,
                 "n": n,
             },
         ).all()
@@ -1041,6 +1059,30 @@ def _read_top_n_unrated_for_vibe_sync(
             }
             for r in rows
         ]
+
+
+def _count_skip_excluded_tracks_sync() -> int:
+    """SUGG-19 observability: library-wide count of UNRATED tracks the
+    D-12 skip rule removes from candidate pools. The skip filter itself is
+    SQL-side, so this count is the "excluded by skip filter" figure logged
+    once per refill / discovery pool read.
+    """
+    with Session(get_engine()) as session:
+        return int(
+            session.execute(
+                text(
+                    """
+                    SELECT COUNT(*) FROM track
+                    WHERE (user_rating IS NULL OR user_rating = 0)
+                      AND skip_count IS NOT NULL
+                      AND skip_count >= :skip_min
+                      AND skip_count >= COALESCE(view_count, 0)
+                    """
+                ),
+                {"skip_min": SUGGESTIONS_SKIP_MIN},
+            ).scalar()
+            or 0
+        )
 
 
 def _artist_key(artist: Optional[str]) -> str:
@@ -1094,6 +1136,7 @@ def select_diverse_picks(
     cooldown_artists: set,
     max_per_artist: int = SUGGESTIONS_MAX_PER_ARTIST,
     rng=None,
+    song_keys_taken: Optional[set] = None,
 ) -> List[dict]:
     """261128-ee3 — choose ``n`` picks from a distance-ordered ``pool``.
 
@@ -1106,6 +1149,12 @@ def select_diverse_picks(
 
     Mutates ``artist_counts`` so the cap holds across vibes in one refill.
     Tracks with no artist are never capped.
+
+    Phase 10 (SUGG-16 / D-09): when ``song_keys_taken`` is given, entries
+    whose :func:`song_key` is already in the set are skipped, and every
+    chosen pick's key is added (mutated in place, like ``artist_counts``)
+    so no two copies of one song land in the queue. ``None`` keeps the
+    pre-Phase-10 behavior unchanged.
     """
     import random as _random
 
@@ -1128,6 +1177,11 @@ def select_diverse_picks(
                 return chosen
             if p["track_id"] in taken:
                 continue
+            skey = None
+            if song_keys_taken is not None:
+                skey = song_key(p.get("artist"), p.get("title"))
+                if skey in song_keys_taken:
+                    continue
             key = _artist_key(p.get("artist"))
             if key:
                 if use_cooldown and key in cooldown_artists:
@@ -1137,6 +1191,8 @@ def select_diverse_picks(
                 artist_counts[key] = artist_counts.get(key, 0) + 1
             chosen.append(p)
             taken.add(p["track_id"])
+            if skey is not None:
+                song_keys_taken.add(skey)
     return chosen
 
 
@@ -1306,59 +1362,93 @@ async def refill_mirror_sql(
         extra = 1 if i < remainder else 0
         allocations[vid] = base + extra
 
-    # Per-vibe top-N + random sample of allocation.
-    # PRIMARY path: unrated tracks (260516-uvr hotfix — rated tracks already
-    # live in their vibe playlists; Suggestions should be a discovery
-    # surface). The unrated helper computes distance against the vibe
-    # centroid directly (TrackVibe is rated-only by design).
+    # Per-vibe top-N + random sample of allocation. Candidates are unrated
+    # tracks (260516-uvr hotfix — rated tracks already live in their vibe
+    # playlists; Suggestions is a discovery surface). The unrated helper
+    # computes distance against the vibe centroid directly (TrackVibe is
+    # rated-only by design).
     #
-    # FALLBACK path (260517-vyq): when the unrated pool is empty for a vibe
-    # (most likely cause: the user's unrated tracks haven't been Essentia-
-    # analyzed yet → NULL audio features → filtered out), fall back to the
-    # rated TrackVibe pool so the queue doesn't run dry. Better UX to surface
-    # a rated track than to leave the queue empty after every play. The
-    # fallback is observable in /debug/suggestions (latency_ms is the same;
-    # logged at INFO level here so operators can see when it kicks in).
+    # Phase 10 (SUGG-15 / D-08): the 260517-vyq rated-TrackVibe fallback is
+    # gone — every entry of that pool is a rated song and the rated-song
+    # filter would drop it anyway. Resurfacing rated favorites is Phase 11's
+    # rediscovery share. An empty vibe's share is instead refilled from the
+    # other vibes' pools in the bounded second pass below.
     picks: List[dict] = []
-    fallback_vibes = 0
     # 261128-ee3 — artist diversity state shared across every vibe in this
     # refill, seeded from what's already queued.
     artist_counts, cooldown_artists = await asyncio.to_thread(
         _read_artist_diversity_state_sync
     )
+    # Phase 10 (D-07 / D-09) — loaded once per refill. ``song_keys_taken``
+    # starts as the mirror's songs and grows with each pick so no song is
+    # queued twice (mirror copy or same-batch copy).
+    rated_keys = await asyncio.to_thread(read_rated_song_keys_sync)
+    song_keys_taken = await asyncio.to_thread(read_mirror_song_keys_sync)
+    rated_excluded = 0
+    filtered_pools: Dict[int, List[dict]] = {}
     chosen_ids: set = set()
     for vid, n_picks in allocations.items():
         if n_picks <= 0:
             continue
-        pool = await asyncio.to_thread(
+        raw_pool = await asyncio.to_thread(
             _read_top_n_unrated_for_vibe_sync, vid, TOP_N_PER_VIBE,
         )
-        if not pool:
-            # Unrated pool empty for this vibe — fall back to rated.
-            pool = await asyncio.to_thread(
-                _read_top_n_for_vibe_sync, vid, TOP_N_PER_VIBE,
-            )
-            if pool:
-                fallback_vibes += 1
-                logger.info(
-                    "refill_mirror_sql: vibe_id=%d unrated pool empty; "
-                    "falling back to rated TrackVibe pool (%d candidates).",
-                    vid, len(pool),
-                )
+        pool = [
+            p for p in raw_pool
+            if song_key(p.get("artist"), p.get("title")) not in rated_keys
+        ]
+        rated_excluded += len(raw_pool) - len(pool)
+        filtered_pools[vid] = pool
         pool = [p for p in pool if p["track_id"] not in chosen_ids]
         if not pool:
             continue
         chosen = select_diverse_picks(
             pool, n_picks, artist_counts, cooldown_artists,
+            song_keys_taken=song_keys_taken,
         )
         chosen_ids.update(p["track_id"] for p in chosen)
         picks.extend(chosen)
-    if fallback_vibes > 0:
-        logger.info(
-            "refill_mirror_sql: %d vibe(s) fell back to rated pool; deploy "
-            "Essentia analysis to widen the unrated discovery surface.",
-            fallback_vibes,
-        )
+
+    # Bounded second pass (exactly one, no new queries): when a vibe's pool
+    # was empty or exhausted, its share is filled from the other vibes'
+    # already-fetched pools, heaviest vibe first. Shares the same
+    # song_keys_taken / artist_counts / chosen_ids so dedupe, per-artist cap
+    # and no-repeat still hold.
+    if len(picks) < deficit:
+        remaining = deficit - len(picks)
+        weight_by_vid = dict(weights)
+        for vid in sorted(
+            filtered_pools, key=lambda v: weight_by_vid.get(v, 0.0),
+            reverse=True,
+        ):
+            if remaining <= 0:
+                break
+            pool = [
+                p for p in filtered_pools[vid]
+                if p["track_id"] not in chosen_ids
+            ]
+            if not pool:
+                continue
+            chosen = select_diverse_picks(
+                pool, remaining, artist_counts, cooldown_artists,
+                song_keys_taken=song_keys_taken,
+            )
+            chosen_ids.update(p["track_id"] for p in chosen)
+            picks.extend(chosen)
+            remaining -= len(chosen)
+        if len(picks) < deficit:
+            logger.warning(
+                "refill_mirror_sql: only %d/%d picks after second pass; "
+                "candidate pools exhausted",
+                len(picks), deficit,
+            )
+
+    skip_excluded = await asyncio.to_thread(_count_skip_excluded_tracks_sync)
+    logger.info(
+        "refill_mirror_sql filters: rated-song excluded=%d skip excluded=%d "
+        "(unrated library-wide) picks=%d/%d",
+        rated_excluded, skip_excluded, len(picks), deficit,
+    )
 
     # Persist picks + RefillTriggerLog row.
     latency_ms = int((_time.monotonic() - start) * 1000)

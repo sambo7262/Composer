@@ -568,7 +568,7 @@ class TestHandleTrackPlayedSuggestionsDrain:
     ):
         """CDL hotfix (260514): handle_track_played now ALWAYS awaits
         maybe_schedule_refill (the if-removed gate was dropped to fix the
-        bootstrap deadlock). When the mirror is at target=30, the deficit guard
+        bootstrap deadlock). When the mirror is at target, the deficit guard
         inside maybe_schedule_refill (suggestions_service.py:362-364)
         short-circuits before refill_mirror_sql is reached — so the mock
         here is correctly NOT called. view_count++ still happens. This preserves
@@ -592,8 +592,9 @@ class TestHandleTrackPlayedSuggestionsDrain:
         )
         db_with_phase7.add(played)
 
-        # Seed 30 unrelated tracks + 30 mirror rows so deficit=0.
-        for i in range(30):
+        # Seed SUGGESTIONS_TARGET_SIZE unrelated tracks + mirror rows so
+        # deficit=0.
+        for i in range(suggestions_service.SUGGESTIONS_TARGET_SIZE):
             t = Track(
                 plex_rating_key=str(2000 + i),
                 title=f"M{i}",

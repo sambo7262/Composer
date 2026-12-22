@@ -311,7 +311,7 @@ class TestMaybeScheduleRefill:
             deficit = _run_async(suggestions_service.maybe_schedule_refill())
         finally:
             suggestions_service.refill_mirror_sql = original
-        assert deficit == 30
+        assert deficit == suggestions_service.SUGGESTIONS_TARGET_SIZE
         mock_refill.assert_awaited_once()
 
     def test_returns_zero_when_at_target(self, db_phase7):
@@ -322,7 +322,7 @@ class TestMaybeScheduleRefill:
         from app.models.suggestions import SuggestionsMirror
         from app.models.track import Track
 
-        for i in range(30):
+        for i in range(suggestions_service.SUGGESTIONS_TARGET_SIZE):
             t = Track(plex_rating_key=str(100 + i), title=f"T{i}", artist="A")
             db_phase7.add(t)
         db_phase7.commit()
@@ -1066,9 +1066,10 @@ class TestPhase083TrimSuggestionsMirror:
     def test_phase_08_3_trim_evicts_oldest_when_above_target(
         self, db_phase7, monkeypatch,
     ):
-        """Pre-seed 39 SuggestionsMirror rows (mirror size > target=30) +
-        managed playlist + Plex creds. Run migration. Expect:
-          - 9 oldest rows evicted; mirror count == 30
+        """Pre-seed SUGGESTIONS_TARGET_SIZE + 9 SuggestionsMirror rows
+        (mirror size > target) + managed playlist + Plex creds. Run
+        migration. Expect:
+          - 9 oldest rows evicted; mirror count == SUGGESTIONS_TARGET_SIZE
           - remove_tracks_from_suggestions_playlist called exactly once
             with rating_keys arg of length 9
           - MigrationLog stamped with completed_at not None
@@ -1077,16 +1078,19 @@ class TestPhase083TrimSuggestionsMirror:
         from app.services import suggestions_service
         from app.services.suggestions_service import (
             PHASE_08_3_MIGRATION_ID,
+            SUGGESTIONS_TARGET_SIZE,
             _count_mirror_rows_sync,
             run_phase_08_3_trim_suggestions_mirror_to_target,
         )
 
-        rating_keys = self._seed_mirror_rows(db_phase7, 39)
+        rating_keys = self._seed_mirror_rows(
+            db_phase7, SUGGESTIONS_TARGET_SIZE + 9,
+        )
         _seed_managed_suggestions(db_phase7, plex_rating_key="999")
         _seed_plex_creds(db_phase7)
-        assert _count_mirror_rows_sync() == 39
+        assert _count_mirror_rows_sync() == SUGGESTIONS_TARGET_SIZE + 9
 
-        plex_mock = AsyncMock(return_value=30)
+        plex_mock = AsyncMock(return_value=SUGGESTIONS_TARGET_SIZE)
         monkeypatch.setattr(
             suggestions_service,
             "remove_tracks_from_suggestions_playlist",
@@ -1096,8 +1100,8 @@ class TestPhase083TrimSuggestionsMirror:
         _run_async(run_phase_08_3_trim_suggestions_mirror_to_target())
 
         # DB: mirror trimmed to target.
-        assert _count_mirror_rows_sync() == 30, (
-            "Mirror must be trimmed to SUGGESTIONS_TARGET_SIZE=30; "
+        assert _count_mirror_rows_sync() == SUGGESTIONS_TARGET_SIZE, (
+            "Mirror must be trimmed to SUGGESTIONS_TARGET_SIZE; "
             f"got {_count_mirror_rows_sync()}"
         )
 
@@ -1117,7 +1121,7 @@ class TestPhase083TrimSuggestionsMirror:
         evicted_expected = set(rating_keys[:9])
         surviving_expected = set(rating_keys[9:])
         assert surviving_rk == surviving_expected, (
-            f"Survivors must be the 30 newest rating_keys; "
+            f"Survivors must be the newest SUGGESTIONS_TARGET_SIZE rating_keys; "
             f"got {sorted(surviving_rk)!r}, expected {sorted(surviving_expected)!r}"
         )
         assert not (surviving_rk & evicted_expected), (
@@ -1221,24 +1225,25 @@ class TestPhase083TrimSuggestionsMirror:
     def test_phase_08_3_trim_is_idempotent(
         self, db_phase7, monkeypatch,
     ):
-        """Pre-seed 35 rows; run twice. After first run:
-          - mirror count == 30
+        """Pre-seed SUGGESTIONS_TARGET_SIZE + 5 rows; run twice. After first run:
+          - mirror count == SUGGESTIONS_TARGET_SIZE
           - Plex helper await_count == 1
         After second run:
-          - mirror count STILL == 30 (no further mutation)
+          - mirror count STILL == SUGGESTIONS_TARGET_SIZE (no further mutation)
           - Plex helper await_count STILL == 1 (gate short-circuits)
         """
         from app.services import suggestions_service
         from app.services.suggestions_service import (
+            SUGGESTIONS_TARGET_SIZE,
             _count_mirror_rows_sync,
             run_phase_08_3_trim_suggestions_mirror_to_target,
         )
 
-        self._seed_mirror_rows(db_phase7, 35)
+        self._seed_mirror_rows(db_phase7, SUGGESTIONS_TARGET_SIZE + 5)
         _seed_managed_suggestions(db_phase7, plex_rating_key="999")
         _seed_plex_creds(db_phase7)
 
-        plex_mock = AsyncMock(return_value=30)
+        plex_mock = AsyncMock(return_value=SUGGESTIONS_TARGET_SIZE)
         monkeypatch.setattr(
             suggestions_service,
             "remove_tracks_from_suggestions_playlist",
@@ -1247,14 +1252,14 @@ class TestPhase083TrimSuggestionsMirror:
 
         # First run — trims.
         _run_async(run_phase_08_3_trim_suggestions_mirror_to_target())
-        assert _count_mirror_rows_sync() == 30
+        assert _count_mirror_rows_sync() == SUGGESTIONS_TARGET_SIZE
         assert plex_mock.await_count == 1, (
             f"First run must call Plex helper once; got {plex_mock.await_count}"
         )
 
         # Second run — gate must short-circuit.
         _run_async(run_phase_08_3_trim_suggestions_mirror_to_target())
-        assert _count_mirror_rows_sync() == 30, (
+        assert _count_mirror_rows_sync() == SUGGESTIONS_TARGET_SIZE, (
             f"Second run must NOT mutate mirror; got {_count_mirror_rows_sync()}"
         )
         assert plex_mock.await_count == 1, (
@@ -1264,10 +1269,10 @@ class TestPhase083TrimSuggestionsMirror:
     def test_phase_08_3_trim_handles_plex_notfound(
         self, db_phase7, monkeypatch,
     ):
-        """Pre-seed 35 rows. Monkeypatch remove helper with
+        """Pre-seed SUGGESTIONS_TARGET_SIZE + 5 rows. Monkeypatch remove helper with
         side_effect=plexapi.exceptions.NotFound. Expect:
           - no exception bubbles out of the migration
-          - mirror count == 30 (DB trim committed even though Plex push raised)
+          - mirror count == SUGGESTIONS_TARGET_SIZE (DB trim committed even though Plex push raised)
           - MigrationLog stamped with completed_at not None
             (Plex failure does NOT block the success stamp)
         """
@@ -1277,11 +1282,12 @@ class TestPhase083TrimSuggestionsMirror:
         from app.services import suggestions_service
         from app.services.suggestions_service import (
             PHASE_08_3_MIGRATION_ID,
+            SUGGESTIONS_TARGET_SIZE,
             _count_mirror_rows_sync,
             run_phase_08_3_trim_suggestions_mirror_to_target,
         )
 
-        self._seed_mirror_rows(db_phase7, 35)
+        self._seed_mirror_rows(db_phase7, SUGGESTIONS_TARGET_SIZE + 5)
         _seed_managed_suggestions(db_phase7, plex_rating_key="999")
         _seed_plex_creds(db_phase7)
 
@@ -1298,7 +1304,7 @@ class TestPhase083TrimSuggestionsMirror:
         _run_async(run_phase_08_3_trim_suggestions_mirror_to_target())
 
         # DB trim committed despite Plex failure.
-        assert _count_mirror_rows_sync() == 30, (
+        assert _count_mirror_rows_sync() == SUGGESTIONS_TARGET_SIZE, (
             f"DB trim must commit even when Plex NotFound; got {_count_mirror_rows_sync()}"
         )
 
@@ -1842,15 +1848,15 @@ class TestNoLegacyLlmRefillRefs:
 
 
 class TestRefillFallbackToRated:
-    """Hotfix 260517-vyq — when the unrated pool is empty for a vibe (most
-    likely cause: the user's unrated tracks haven't been Essentia-analyzed
-    yet → NULL audio features → filtered out), refill_mirror_sql must fall
-    back to the rated TrackVibe pool so the queue doesn't run dry.
+    """Hotfix 260517-vyq originally fell back to the rated TrackVibe pool when
+    a vibe's unrated pool was empty. Phase 10 (SUGG-15 / D-08) removed that
+    fallback: rated songs never enter the Suggestions queue (resurfacing
+    rated favorites is Phase 11's rediscovery share).
     """
 
-    def test_falls_back_to_rated_when_no_unrated_with_features(self, db_phase7):
-        """Seed only rated tracks (no unrated) → refill picks from the rated
-        TrackVibe pool instead of returning empty."""
+    def test_rated_only_library_yields_zero_picks(self, db_phase7):
+        """Seed only rated tracks (no unrated) → refill makes zero picks and
+        the mirror stays empty (SUGG-15)."""
         from app.models.suggestions import SuggestionsMirror
         from app.models.track import Track
         from app.models.vibe import TrackVibe
@@ -1877,14 +1883,15 @@ class TestRefillFallbackToRated:
             ))
         db_phase7.commit()
 
-        _run_async(suggestions_service.refill_mirror_sql(target=3))
+        result = _run_async(suggestions_service.refill_mirror_sql(target=3))
 
+        assert result.picks_made == 0
         mirror_rows = db_phase7.exec(select(SuggestionsMirror)).all()
-        assert len(mirror_rows) > 0, (
-            "Fallback to rated pool must populate mirror when unrated is empty"
+        assert mirror_rows == [], (
+            "Rated songs must never be queued (SUGG-15); "
+            f"got track_ids {[r.track_id for r in mirror_rows]} "
+            f"(rated ids {rated_ids})"
         )
-        # All picks are from the rated pool we seeded.
-        assert {r.track_id for r in mirror_rows}.issubset(set(rated_ids))
 
     def test_prefers_unrated_when_both_available(self, db_phase7):
         """Mixed unrated + rated → unrated takes precedence (no fallback fires)."""
