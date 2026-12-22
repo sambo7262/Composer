@@ -96,7 +96,17 @@ Plans:
   4. When a share's pool is empty (e.g. no new arrivals in 30 days), the queue still reaches 40 with unrated vibe-fit picks
   5. The Suggestions debug surface shows each pick's source share and the current count per share
 
-**Plans**: TBD
+**Plans**: 3 plans
+Plans:
+**Wave 1**
+
+- [ ] 11-01-PLAN.md — SuggestionsMirror.source column + migration + tagged write sites; share constants, pure allocate_share_slots, popular/rediscovery/new-arrival pool readers (SUGG-21..24, DEBUG-06)
+
+**Wave 2** *(blocked on Wave 1 completion)*
+
+- [ ] 11-02-PLAN.md — Share-aware refill_mirror_sql: allocation vs current mix, overflow to vibe-fit, shuffle, per-share log; rediscovery rows protected from rated-song eviction (SUGG-21..25)
+- [ ] 11-03-PLAN.md — /debug/suggestions queue mix (count vs target per share) + per-row source (DEBUG-06)
+
 **Key Concerns**:
 
   - Refill hot path stays SQL-only — no LLM calls (Phase 7.1 cost architecture).
@@ -110,6 +120,6 @@ Plans:
 | Phase | Milestone | Plans | Status |
 |-------|-----------|-------|--------|
 | 10. Library Signals + Suggestion Filters | 3/3 | Complete   | 2026-12-22 |
-| 11. Share-Based Queue Mix | v2.1 | 0/TBD | Not started |
+| 11. Share-Based Queue Mix | v2.1 | 0/3 | Planned |
 
 Deferred: ENG-02 (played-but-not-rated nudge) — user chose to keep it out of v2.1.
