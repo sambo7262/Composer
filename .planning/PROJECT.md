@@ -10,24 +10,16 @@ Your Plex stars are the truth. Composer turns them into living vibe playlists an
 
 ## Current State
 
-**Last shipped:** v2.0 Music Companion (2026-05-29) — 7 phases, 25 plans.
+**Last shipped:** v2.1 Suggestions Freshness (2026-12-23) — 2 phases, 6 plans.
 
-Composer is a continuous music companion built around Plex `userRating` as the taste signal. Rated tracks auto-organize into 3–7 named vibe playlists; a continuously-refilling Suggestions queue + weekly LLM-driven discovery surfaces unrated tracks; Lidarr-aware artist discovery brings new music into the library. Mobile-first portrait UI throughout. Running in production on user's Synology NAS.
+Composer is a continuous music companion built around Plex `userRating` as the taste signal. Rated tracks auto-organize into 3–7 named vibe playlists; a 40-track Suggestions queue refills from fixed shares (60% unrated vibe-fit, 20% each artist's best-known unrated songs, 10% forgotten 5★ favorites, 10% new arrivals) with no already-rated, duplicate, or skip-heavy songs; weekly LLM-driven discovery and Lidarr-aware artist discovery bring in new music. Mobile-first portrait UI throughout. Running in production on user's Synology NAS.
 
-## Current Milestone: v2.1 Suggestions Freshness
+## Next Milestone Goals
 
-**Goal:** Make the Composer · Suggestions queue the main source of freshness — a deliberate mix of unrated vibe-fit tracks, each artist's best-known unrated songs, forgotten 5★ favorites, and new arrivals — with no duplicate or already-rated songs.
-
-**Target features:**
-- Song-level dedupe: never suggest a song (artist+title) that's rated on any album; no two copies of one song in the queue
-- Queue target size 30 → 40
-- Sync Plex popularity (`ratingCount`, Last.fm listeners) and `skipCount`; popularity ranked within each artist
-- Skip-heavy unrated tracks filtered/deprioritized
-- Set-share fill: 60% unrated vibe-fit · 20% popular-unrated · 10% rated-not-played-6mo · 10% recently added; shortfall overflows to unrated vibe-fit
-- Ships as a single deploy
-
-**Candidate carry-forwards (not in v2.1):**
-- **ENG-02 (played-but-not-rated nudge)** — deferred again by user choice 2026-12-22.
+Not yet defined — start with `/gsd-new-milestone`. Candidates:
+- **ENG-02 (played-but-not-rated nudge)** — deferred twice by user choice (v2.0 close, 2026-12-22).
+- Observe v2.1 on the NAS (share mix convergence, popular-pick quality) and tune shares / queue size (user open to > 40).
+- v2.1 review advisories: discovery eviction ignores source; `api_vibes` target=15 rescales shares; misleading `refill shares` / discovery `removed=` log labels.
 
 **Key context:**
 - User has 460+ rated tracks (and growing) across a ~10k-track Plex library
@@ -64,9 +56,17 @@ Shipped in v2.0 (phases 5–8):
 - [x] v1 mood-chat UI retired; vibes home is the landing page (Phase 7)
 - [x] Lidarr connection-test bug fixed (Phase 8)
 
+Shipped in v2.1 (phases 10–11):
+
+- [x] Plex popularity (`ratingCount`) and `skipCount` synced; popularity ranked within each artist (Phase 10)
+- [x] Never suggest a song rated on any album; no duplicate song copies in the queue; rating evicts queued copies (Phase 10)
+- [x] Skip-heavy unrated tracks excluded; Suggestions target size 40 (Phase 10)
+- [x] Share-based refill 60/20/10/10 with overflow to unrated vibe-fit; rediscovery capped at 10% (Phase 11)
+- [x] `/debug/suggestions` queue mix + per-row source (Phase 11)
+
 ### Active
 
-See `.planning/REQUIREMENTS.md` for v2.1 Suggestions Freshness requirements (SUGG-15+).
+None — next milestone not yet defined (`/gsd-new-milestone` creates a fresh `.planning/REQUIREMENTS.md`).
 
 ### Out of Scope
 
@@ -119,8 +119,9 @@ See `.planning/REQUIREMENTS.md` for v2.1 Suggestions Freshness requirements (SUG
 | v2.0: Hands-off existing Plex playlists | Composer only manages its own (vibes + Suggestions); never touches user-created playlists | Locked v2.0 |
 | v2.0: Mobile-first | Primary access pattern is phone in portrait; design constraint for every new screen | Locked v2.0 |
 | v2.0: Retire v1 mood-chat | Companion model replaces it; cleaner mental model, no two-mode UX | Locked v2.0 |
-| v2.1: Set-share Suggestions fill | Freshness without drowning the rating loop; unrated vibe-fit stays the majority and absorbs any shortfall | Locked v2.1 |
-| v2.1: Popularity ranked within artist | Global Last.fm counts would make every pick a mega-artist; per-artist rank surfaces each artist's best-known songs | Locked v2.1 |
+| v2.1: Set-share Suggestions fill | Freshness without drowning the rating loop; unrated vibe-fit stays the majority and absorbs any shortfall | ✓ Good — shipped v2.1; NAS confirms overflow keeps queue at 40 |
+| v2.1: Popularity ranked within artist | Global Last.fm counts would make every pick a mega-artist; per-artist rank surfaces each artist's best-known songs | ✓ Shipped v2.1 — 12,006/13,270 tracks ranked; pick quality pending observation |
+| v2.1: Normalize epoch `last_viewed_at` to ISO | Mixed formats broke string date comparisons (soft-negative sweep never fired) | ✓ Good — 922 rows normalized at first boot |
 
 ## Evolution
 
@@ -140,4 +141,4 @@ This document evolves at phase transitions and milestone boundaries.
 4. Update Context with current state
 
 ---
-*Last updated: 2026-12-22 — Milestone v2.1 Suggestions Freshness started.*
+*Last updated: 2026-12-23 after v2.1 milestone*

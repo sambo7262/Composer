@@ -2,10 +2,10 @@
 gsd_state_version: 1.0
 milestone: v2.1
 milestone_name: Suggestions Freshness
-status: verifying
-stopped_at: Phase 7 context gathered via /gsd-discuss-phase. Four gray areas resolved (refill cadence + bootstrap, shortlist composition, queue UI + dismiss interaction, skip-tracking calibration); 13 implementation decisions captured in `07-CONTEXT.md`. Researcher and planner can proceed without re-asking the user. The system-prompt-caching fix (Anthropic >2048-token minimum that bit Phase 6.2) is folded into Phase 7 D-07 as the shared longer preamble — load-bearing for SC4 ("`cache_read_input_tokens` accumulating").
-last_updated: "2026-12-22T23:14:16.141Z"
-last_activity: 2026-12-22
+status: Awaiting next milestone
+stopped_at: v2.1 Suggestions Freshness archived and tagged; awaiting /gsd-new-milestone
+last_updated: "2026-12-23T23:19:49.708Z"
+last_activity: 2026-12-23 — Milestone v2.1 completed and archived
 progress:
   total_phases: 2
   completed_phases: 2
@@ -18,17 +18,17 @@ progress:
 
 ## Project Reference
 
-See: .planning/PROJECT.md (updated 2026-05-08)
+See: .planning/PROJECT.md (updated 2026-12-23)
 
 **Core value:** Your Plex stars are the truth. Composer turns them into living vibe playlists and a steady stream of personalized discoveries — without you having to describe a vibe each time.
-**Current focus:** Phase 11 — Share-Based Queue Mix
+**Current focus:** Planning next milestone (v2.1 shipped 2026-12-23)
 
 ## Current Position
 
-Phase: 11 (Share-Based Queue Mix) — EXECUTING
-Plan: 3 of 3
-Status: Phase complete — ready for verification
-Last activity: 2026-12-22
+Phase: Milestone v2.1 complete
+Plan: —
+Status: Awaiting next milestone
+Last activity: 2026-12-23 — Milestone v2.1 completed and archived
 
 ### v2.0 Phase Snapshot
 
@@ -216,15 +216,22 @@ Recent decisions affecting current work:
 
 ## Session Continuity
 
-Last session: 2026-12-22T23:14:11.519Z
-Stopped at: Phase 7 context gathered via /gsd-discuss-phase. Four gray areas resolved (refill cadence + bootstrap, shortlist composition, queue UI + dismiss interaction, skip-tracking calibration); 13 implementation decisions captured in `07-CONTEXT.md`. Researcher and planner can proceed without re-asking the user. The system-prompt-caching fix (Anthropic >2048-token minimum that bit Phase 6.2) is folded into Phase 7 D-07 as the shared longer preamble — load-bearing for SC4 ("`cache_read_input_tokens` accumulating").
+Last session: 2026-12-23
+Stopped at: v2.1 Suggestions Freshness shipped (deploy a58d070), NAS logs verified, milestone archived + tagged.
 Resume file: None
-Next actions:
 
-  - `/gsd-plan-phase 7` to break Phase 7 into plans. Researcher reads `07-CONTEXT.md` for what to investigate; planner reads it for what's locked.
-  - Phase 7 requirements: SUGG-01..11 (11 reqs), UI-01..06 (6 reqs), OPS-05 (1 req), DEBUG-03 + DEBUG-05 (2 reqs) = 20 requirements total.
-  - Phase 7 ships the LLM cost circuit breaker (Pitfall 11) in the FIRST commit, not the last — daily 50 calls + 5/60s burst + 60s per-event debounce. Plan accordingly.
-  - Optional cleanup queue (still deferred, doesn't block Phase 7): WR-01 finalize dead code, WR-03 zero-member vibe leak; pre-existing test failures in `deferred-items.md`.
+## Deferred Items
+
+Items acknowledged and deferred at milestone close on 2026-12-23:
+
+| Category | Item | Status |
+|----------|------|--------|
+| uat_gap | 10-HUMAN-UAT #3 rating removes other copies | pending observation |
+| uat_gap | 11-HUMAN-UAT #2 mix converges to 24/8/4/4 | pending observation |
+| uat_gap | 11-HUMAN-UAT #3 popular picks are per-artist hits | pending observation |
+| uat_gap | 11-HUMAN-UAT #4 rediscovery picks genuinely old | pending observation |
+| verification_gap | 10-VERIFICATION / 11-VERIFICATION human_needed | covered by UAT items above |
+| quick_task | 20 historical quick tasks (260510-das … 261128-ee3) | shipped; audit status "missing" is legacy frontmatter |
 
 ## Operator Next Steps
 
